@@ -699,3 +699,156 @@ index d0f861e..5244944 100644
    let pose=xr.getCamera()
    visible=menu.obj.visible=audioPage=true
 VESPER_WRIST
+
+# Fit uploaded stone flights and animate the surf.
+cp package/stairs.glb dist/assets/stairs.glb
+git apply <<'VESPER_SURF'
+diff --git a/dist/assets.js b/dist/assets.js
+index 679ebaf..f81e84f 100644
+--- a/dist/assets.js
++++ b/dist/assets.js
+@@ -1,5 +1,5 @@
+ import * as T from './three.module.min.js'
+-export const assetNames=['arch','pump','turbine','lantern','bench','rubble','column','tree']
++export const assetNames=['arch','pump','turbine','lantern','bench','rubble','column','tree','stairs']
+ async function decodeImage(buffer,doc,img){
+  const v=doc.bufferViews[img.bufferView],blob=new Blob([buffer.slice(v.byteOffset||0,(v.byteOffset||0)+v.byteLength)],{type:img.mimeType})
+  const url=URL.createObjectURL(blob),image=new Image()
+diff --git a/dist/scene.js b/dist/scene.js
+index f983c13..c7f20a4 100644
+--- a/dist/scene.js
++++ b/dist/scene.js
+@@ -1,4 +1,3 @@
+-import {makePod} from './pod.js'
+ import {sway} from './flowers.js'
+ import {day,lighting} from './day.js'
+ import * as T from './three.module.min.js'
+@@ -136,7 +135,18 @@ const waterMaterial=new T.ShaderMaterial({uniforms,transparent:true,side:T.Front
+  float shine=(p*p)*(p*p)*p*(.39+max(w,0.)*4.9)*glowPower;
+  vec3 col=mix(haze*.92,vec3(.12,.265,.31)*tint,depth)+w*.22*tint;
+  col+=beam*(shine+.19*p*glowPower);
+- gl_FragColor=vec4(col,clamp(.57+w*.25+depth*.29,.32,.9));}`})
++ // Incoming swell folds around the projecting platform and leaves a mottled wash.
++ vec2 shore=max(abs(wp.xz-vec2(0.,-10.))-vec2(4.5,2.),0.);
++ float distanceToShore=length(shore);
++ float shallows=1.-smoothstep(.3,4.8,distanceToShore);
++ float phase=distanceToShore*1.65+time*1.38+.48*sin(wp.x*.81)+w*.84;
++ float crest=smoothstep(.56,.96,cos(phase));
++ float wash=shallows*(crest*.74+.18*(1.-smoothstep(.1,1.3,distanceToShore)));
++ float foam=wash*smoothstep(-.44,.24,w+.15);
++ col=mix(col,mix(haze,beam,.24),foam);
++ float veil=.12*smoothstep(18.,85.,length(wp-cameraPosition));
++ col=mix(col,haze,veil);
++ gl_FragColor=vec4(col,clamp(.57+w*.25+depth*.29+foam*.48,.32,.97));}`})
+ 
+ const objects=[]
+ function model(g,x=0,y=0,z=0){
+@@ -185,6 +195,16 @@ for(const p of W.placements){
+  let m=imported(p.name,assets[p.name].body,p.group)
+  m.position.set(p.x,p.y,p.z);m.rotation.y=p.angle;m.scale.setScalar(p.scale)
+ }
++for(const flight of W.stairways){
++ const rise=(flight.top-flight.bottom)/2,run=(flight.end-flight.start)/2
++ const shape=assets.stairs.body.clone()
++ // Normalize against the actual tread surfaces rather than the higher side stones.
++ shape.translate(0,-.052,0).scale(4/.779,rise/.415,run).rotateY(PI)
++ for(let i=0;i<2;i++){
++  const mesh=imported('stairs',shape)
++  mesh.position.set(0,flight.bottom+i*rise,flight.start+(i+.5)*run)
++ }
++}
+ const turbineBaseOffset=new T.Vector3()
+ for(const a of W.rotors){
+  turbineBaseOffset.set(.068386*a.scale,0,0).applyAxisAngle(new T.Vector3(0,1,0),a.a)
+@@ -202,8 +222,6 @@ for(const a of W.rotors){
+  a.mesh.scale.setScalar(a.scale);a.mesh.rotation.order='YXZ';a.mesh.rotation.y=a.a;a.mesh.rotation.z=a.t
+ }
+ for(let a of W.birds)a.mesh=model(W.gull)
+-const pod=makePod(uniforms)
+-scene.add(pod.mesh);objects.push(pod.mesh)
+ const reflected=[]
+ const markers=W.stations.map(({x,y,z})=>{
+  let m=new T.Group();scene.add(m);m.position.set(x,y+.24,z)
+@@ -295,7 +313,6 @@ export function start(update){
+    uniforms.glowPower.value=light.glow;uniforms.shadowStrength.value=light.shadow
+   }
+   update(dt,frame)
+-  pod.swim(clock)
+   for(const bed of W.beds)sway(bed,clock,state.breeze)
+   for(let a of W.rotors)if(state.wind)a.mesh.rotation.z+=dt*.27
+   for(let a of W.birds){a.mesh.position.set(a.x+sin(clock*.13+a.t)*9,a.y+sin(clock*.7+a.t)*.53,a.z+cos(clock*.13+a.t)*6);a.mesh.rotation.y=clock*.13+a.t;a.mesh.scale.y=.71+sin(clock*4+a.t)*.58}
+@@ -524,15 +541,22 @@ class Software{
+     let ry=(horizon*2-y+w*spread)|0,rx=x+Math.floor(w*17),i=j*4
+     let q=(rx+ry*width)*4
+     if(ry<0||ry>=y||rx<0||rx>=width)reflection=0,q=0
+-    const through=px[i+3]/255
++    const shoreX=max(0,abs(X/11)-4.5),shoreZ=max(0,abs(Z/64+10)-2)
++    let foam=0
++    if(shoreX<4.8&&shoreZ<4.8){
++     const shore=Math.hypot(shoreX,shoreZ)
++     const crest=cos(shore*1.65+clock*1.38+.48*sin(X/11*.81)+w*.84)
++     foam=max(0,1-shore/4.8)*(.74*min(1,max(0,(crest-.56)/.4))+.18*max(0,1-shore/1.3))*min(1,max(0,(w+.59)/.68))
++    }
+     px[i+3]=255
+     let L=1-reflection
+     px[i]=255*(hr*.92*(1-depth)+tx*(.12*depth+w*.22)+br*shine)*L+px[q]*reflection
+     px[i+1]=255*(hg*.92*(1-depth)+ty*(.265*depth+w*.22)+bg*shine)*L+px[q+1]*reflection
+     px[i+2]=255*(hb*.92*(1-depth)+tz*(.31*depth+w*.22)+bb*shine)*L+px[q+2]*reflection
+-    if(through<1){
+-     const f=(1-through)*(.84-.36*w)
+-     px[i]*=1-f;px[i+1]*=1-f*.87;px[i+2]*=1-f*.77
++    if(foam>0){
++     px[i]+=foam*(255*(hr*.76+br*.24)-px[i])
++     px[i+1]+=foam*(255*(hg*.76+bg*.24)-px[i+1])
++     px[i+2]+=foam*(255*(hb*.76+bb*.24)-px[i+2])
+     }
+    }
+   }
+diff --git a/dist/world.js b/dist/world.js
+index 2cef61b..b2bee62 100644
+--- a/dist/world.js
++++ b/dist/world.js
+@@ -112,11 +112,16 @@ function pave(x,z,w,d,y,step=1.36){
+ }
+ pave(0,12,20,24,4)
+ pave(-6,-2,8,4,4);pave(6,-2,8,4,4)
+-for(let i=0;i<20;i++){
+- let y=4-i*.17,z=-.2-i*.4
+- box(0,y*.5-.05,z,4,y+.1,.397,pick(stone))
+- for(let j=-1;j<=1;j++)box(j*1.333,y-.036,z-.16,1.32,.076,.126,0xc4b8a1)
++// Dimensions follow the upper walking surface of the supplied two-flight stairs.
++export const stairways=[{start:-8,end:0,bottom:.6,top:4},{start:10,end:18.56,bottom:4,top:8.27}]
++function stairHeight(z,flight){
++ const fraction=(z-flight.start)/(flight.end-flight.start)*2
++ const section=min(1,Math.floor(fraction))
++ const tread=min(1,max(0,(fraction-section-.046)/.717))
++ return flight.bottom+(section+tread)*(flight.top-flight.bottom)/2
+ }
++// Keep the surrounding ruin and flower placement reproducible.
++for(let i=0;i<20;i++)r()
+ pave(0,-10,9,4,.6)
+ function pillar(x,y,z,h,w=1,broken=false){
+  block(x,z,w,w)
+@@ -266,7 +271,6 @@ box(0,7.98,25.36,13.6,.43,13.8,iron)
+ for(let j=0;j<46;j++)box(0,8.22,18.61+j*.30,13.6,.1,.292,pick([wood,0x916348,0x835d4c]))
+ for(let i=0;i<22;i++){
+  let z=10.2+i*.39,y=4+i*.194
+- box(0,y-.062,z,3.96,.12,.39,wood)
+  for(let s of [-1,1]){
+   box(1.95*s,(y+3.9)/2,z,.125,y-3.8,.4,iron)
+   if(i%3===0)box(1.92*s,y+.44,z,.079,.93,.079,iron)
+@@ -369,11 +373,11 @@ export function ground(x,z,old){
+  if(z< -11.76||z>33.64||Math.abs(x)>9.27)return null
+  if(z< -8&&abs(x)>4.2)return null
+  if(z< -3.64&&z>=-8&&abs(x)>1.77)return null
+- if(z>=-8&&z<0&&abs(x)<1.78)return 4+.425*z
++ if(z>=-8&&z<0&&abs(x)<1.78)return stairHeight(z,stairways[0])
+  if(z< -8)return .6
+  if(z<10)return 4
+  if(z>=18.56&&old>7.7)return abs(x)<6.34&&z<31.7?8.27:null
+- if(z<18.56&&abs(x)<1.72)return 4+(z-10)*4.27/8.56
++ if(z<18.56&&abs(x)<1.72)return stairHeight(z,stairways[1])
+  return 4
+ }
+ export function floorAt(x,z,y){
+VESPER_SURF
