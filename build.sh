@@ -1050,3 +1050,98 @@ index 0000000..366719e
 + return {texture,matrix,update,visibility,size}
 +}
 VESPER_TURBINE
+
+# Relative hand-pinch locomotion.
+git apply <<'VESPER_GESTURES'
+diff --git a/dist/main.js b/dist/main.js
+index 803b288..f9724e4 100644
+--- a/dist/main.js
++++ b/dist/main.js
+@@ -78,7 +78,7 @@ function settings(){
+  $('clockLink').onclick=clockPanel;$('audioLink').onclick=()=>audioPanel(show)
+  $('home').onclick=()=>goto(0);$('flash').onclick=()=>{state.torch=!state.torch;settings()};$('instructions').onclick=help
+ }
+-const vrHelp='<p><b>Quest controllers</b><br>Left stick to walk, right stick to turn. Trigger to use a console or menu. A toggles the light. B opens the menu. Choose a song before entering VR, or select Choose/change song in the VR Time &amp; audio menu to return to the browser picker.</p><p><b>Hand tracking</b><br>Touch your left wrist MENU with your right index finger. Touch or trace the right wrist dial with your left index finger to set the time. Midnight is at the top and noon at the bottom. Hold a left index pinch to walk where you look. Point and pinch with your right hand to select. The menu opens when you enter VR. Touch either thumb to its middle finger to toggle it.</p>'
++const vrHelp='<p><b>Quest controllers</b><br>Left stick to walk, right stick to turn. Trigger to use a console or menu. A toggles the light. B opens the menu. Choose a song before entering VR, or select Choose/change song in the VR Time &amp; audio menu to return to the browser picker.</p><p><b>Hand tracking</b><br>Touch your left wrist MENU with your right index finger. Touch or trace the right wrist dial with your left index finger to set the time. Midnight is at the top and noon at the bottom. Pinch your left thumb and index finger, then move your hand forward, back, left or right to walk. Return to the pinch point or release to stop. Pinch and move your right hand sideways to turn using your Snap or Smooth setting. A stationary right pinch and release uses a nearby console. Point and pinch to select menu items. Pinch either thumb and middle finger to toggle your flashlight.</p>'
+ function help(){show('Controls','<p><b>Desktop</b><br>WASD to walk, drag or use arrow keys to look, Shift to run, F for flashlight and M to travel. Press T for time and P for music.</p><p><b>Mobile</b><br>Move with the left joystick and swipe elsewhere to look around.</p><p>Approach a glowing diamond and tap the prompt or press E to use it.</p>'+vrHelp)}
+ $('close').onclick=()=>panel.close();panel.onclick=e=>{if(e.target===panel){let b=panel.getBoundingClientRect();if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)panel.close()}}
+ $('travel').onclick=travel;$('help').onclick=help;$('adjust').onclick=settings
+diff --git a/dist/vr.js b/dist/vr.js
+index 5244944..949a2cb 100644
+--- a/dist/vr.js
++++ b/dist/vr.js
+@@ -160,11 +160,17 @@ export function setupXR(renderer,api){
+   if(x<0||x>739||y<0||y>696||x%378>361||y%119>101)return [-1,h.distance]
+   return [Math.floor(x/378)+2*Math.floor(y/119),h.distance]
+  }
++ function resetHand(s){
++  s.anchor=null;s.tap=null;s.pinch=false;s.menu=false;s.turn=false
++ }
++ function axis(distance){
++  return Math.sign(distance)*min(1,max(0,(abs(distance)-.018)/.095))
++ }
+  let manual=0
+  function tick(dt,frame){
+   let x=0,z=0,turn=0,head=0
+   const ref=xr.getReferenceSpace(),pose=frame?.getViewerPose(ref)
+-  if(!pose)return {x,z,turn,head}
++  if(!pose){inputs.forEach(resetHand);return {x,z,turn,head}}
+   let rot=new Q().copy(pose.transform.orientation),pos=new V().copy(pose.transform.position)
+   if(!initialized){
+    initialized=true;offset.set(pos.x,0,pos.z)
+@@ -180,6 +186,8 @@ export function setupXR(renderer,api){
+   const hands={}
+   for(const src of session.inputSources)if(src.hand&&['left','right'].includes(src.handedness))
+    hands[src.handedness]=updateHand(inputs[src.handedness==='left'?0:1].hand,src,frame,ref)
++  if(!hands.left&&inputs[0].wasHand){resetHand(inputs[0]);inputs[0].wasHand=false}
++  if(!hands.right&&inputs[1].wasHand){resetHand(inputs[1]);inputs[1].wasHand=false}
+   xrHead.copy(rot)
+   const wristBusy=wristControls(hands,pos)
+   for(let src of session.inputSources){
+@@ -200,9 +208,33 @@ export function setupXR(renderer,api){
+     let pinched=!!(thumb&&index&&thumb.distanceTo(index)<(s.pinch?.043:.027))
+     let middle=!!(thumb&&mid&&thumb.distanceTo(mid)<(s.menu?.048:.029))
+     if(pinched&&middle){if(thumb.distanceTo(index)<thumb.distanceTo(mid))middle=false;else pinched=false}
+-    toggle=middle&&!s.menu
+-    if(left){if(pinched&&!middle&&!visible)z=-.91}
+-    else select=pinched&&!s.pinch&&!middle
++    s.wasHand=true
++    if(middle&&!s.menu&&!wristBusy)state.torch=!state.torch
++    if(visible||wristBusy||middle||!thumb||!index){
++     s.anchor=null;s.tap=null;s.turn=false
++     select=!left&&visible&&!wristBusy&&pinched&&!s.pinch&&!middle
++    }else if(pinched){
++     if(!s.pinch){
++      s.anchor=index.clone().add(thumb).multiplyScalar(.5)
++      s.heading=head;s.turn=false;s.tap=left?null:api.action()
++     }
++     if(s.anchor){
++      const dx=(index.x+thumb.x)*.5-s.anchor.x,dz=(index.z+thumb.z)*.5-s.anchor.z
++      const c=Math.cos(s.heading),sn=Math.sin(s.heading)
++      const sideways=dx*c-dz*sn,depth=dx*sn+dz*c
++      if(left){x=axis(sideways);z=axis(depth)}
++      else{
++       if(Math.hypot(dx,dz)>.025)s.tap=null
++       if(api.snap()){
++        if(abs(sideways)>.065&&!s.turn){turn=-Math.sign(sideways)*PI/6;s.turn=true}
++        if(abs(sideways)<.03)s.turn=false
++       }else turn=-axis(sideways)*dt*1.74
++      }
++     }
++    }else{
++     select=!left&&s.pinch&&s.tap&&s.tap===api.action()
++     s.anchor=null;s.tap=null;s.turn=false
++    }
+     s.pinch=pinched;s.menu=middle
+    }else if(src.gamepad){
+     let grip=src.gripSpace&&frame.getPose(src.gripSpace,ref)
+@@ -245,7 +277,7 @@ export function setupXR(renderer,api){
+   turn+=manual;manual=0
+   return {x,z,turn,head}
+  }
+- xr.addEventListener('sessionend',()=>{menuWatch.obj.visible=watch.obj.visible=menuTouched=dialActive=false;inputs.forEach(s=>s.group.visible=false);hint.obj.visible=false;close();initialized=false;firstMenu=true;api.exit();api.reset();if(pickMusic){pickMusic=false;api.chooseMusic?.()}})
++ xr.addEventListener('sessionend',()=>{menuWatch.obj.visible=watch.obj.visible=menuTouched=dialActive=false;inputs.forEach(s=>{s.group.visible=false;resetHand(s)});hint.obj.visible=false;close();initialized=false;firstMenu=true;api.exit();api.reset();if(pickMusic){pickMusic=false;api.chooseMusic?.()}})
+  return {active:()=>xr.isPresenting,tick,clock(){
+   let pose=xr.getCamera()
+   visible=menu.obj.visible=audioPage=true
+VESPER_GESTURES
