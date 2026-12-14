@@ -852,3 +852,201 @@ index 2cef61b..b2bee62 100644
  }
  export function floorAt(x,z,y){
 VESPER_SURF
+
+# Directional lighting and turbine self-shadows.
+git apply <<'VESPER_TURBINE'
+diff --git a/dist/asset-material.js b/dist/asset-material.js
+index bdde232..21d15f1 100644
+--- a/dist/asset-material.js
++++ b/dist/asset-material.js
+@@ -7,6 +7,19 @@ export function assetMaterial(asset,uniforms,group=0){
+  fragmentShader:`varying vec2 st;varying vec3 wp,nrm;varying float yy;
+  uniform sampler2D albedo,detailNormal,materialMap,depthMap;uniform vec3 tint,haze,dir,beam;uniform vec2 lit;
+  uniform float night,lamp,lamps,warm,shadowStrength,glowPower,lampGroup;
++ #ifdef TURBINE
++ uniform sampler2D turbineDepth;uniform mat4 turbineProjection;uniform float mirrorSign,shadowPixel;
++ uniform vec3 zenith;
++ float visibility(vec3 world,float facing){
++  vec3 q=(turbineProjection*vec4(world,1.)).xyz;
++  vec2 pixels=q.xy/shadowPixel-.5,uv=(floor(pixels)+.5)*shadowPixel;
++  vec2 f=fract(pixels);float bias=.0025+.0025*(1.-facing);
++  vec4 depths=vec4(texture2D(turbineDepth,uv).r,texture2D(turbineDepth,uv+vec2(shadowPixel,0.)).r,
++   texture2D(turbineDepth,uv+vec2(0.,shadowPixel)).r,texture2D(turbineDepth,uv+vec2(shadowPixel)).r);
++  vec4 clear=step(depths,vec4(q.z+bias));
++  return mix(mix(clear.x,clear.y,f.x),mix(clear.z,clear.w,f.x),f.y);
++ }
++ #endif
+  ${shadowGLSL}
+  void main(){
+  #ifdef TIDAL_MIRROR
+@@ -24,6 +37,16 @@ export function assetMaterial(asset,uniforms,group=0){
+  vec3 c=tex*tint*diffuse;
+  float shine=pow(max(dot(n,normalize(dir+normalize(v))),0.),mix(90.,5.,mat.g))*(.045+.31*mat.b)*glowPower;
+  c+=beam*shine;
++ #ifdef TURBINE
++ vec3 realP=wp*vec3(1.,mirrorSign,1.),realN=n*vec3(1.,mirrorSign,1.);
++ vec3 realV=normalize(v*vec3(1.,mirrorSign,1.));
++ float facing=max(0.,dot(realN,dir)),openSky=.5+.5*realN.y;
++ float exposed=visibility(realP,facing);
++ vec3 fill=mix(haze*.36,mix(zenith,haze,.35)*.74,openSky);
++ vec3 key=beam*glowPower*mix(.54,1.18,1.-night);
++ c=tex*(fill+key*facing*exposed);
++ c+=key*exposed*step(.001,facing)*pow(max(0.,dot(realN,normalize(dir+realV))),mix(76.,9.,mat.g))*(.055+.32*mat.b);
++ #endif
+  if(abs(wp.x)<10.5&&wp.z>-12.&&wp.y>0.){
+  float s=bakedShade(wp,.095);
+  c*=mix(vec3(1.),vec3(.60,.68,.79),s*shadowStrength);
+diff --git a/dist/scene.js b/dist/scene.js
+index c7f20a4..73e1d43 100644
+--- a/dist/scene.js
++++ b/dist/scene.js
+@@ -1,3 +1,4 @@
++import {turbineShadow} from './turbine-shadow.js'
+ import {sway} from './flowers.js'
+ import {day,lighting} from './day.js'
+ import * as T from './three.module.min.js'
+@@ -221,6 +222,17 @@ for(const a of W.rotors){
+  a.mesh.position.copy(new T.Vector3(...turbineHub).multiplyScalar(a.scale).applyAxisAngle(new T.Vector3(0,1,0),a.a)).add(a.base.position)
+  a.mesh.scale.setScalar(a.scale);a.mesh.rotation.order='YXZ';a.mesh.rotation.y=a.a;a.mesh.rotation.z=a.t
+ }
++for(const turbine of W.rotors){
++ const map=turbineShadow(turbine)
++ turbine.shadow=map
++ const material=assetMaterial(assets.turbine,uniforms)
++ material.defines={TURBINE:1}
++ Object.assign(material.uniforms,{turbineDepth:{value:map.texture},turbineProjection:{value:map.matrix},
++  mirrorSign:{value:1},shadowPixel:{value:1/map.size}})
++ for(const mesh of [turbine.base,turbine.mesh]){
++  mesh.material=material;mesh.userData.shadowIndex=W.rotors.indexOf(turbine)
++ }
++}
+ for(let a of W.birds)a.mesh=model(W.gull)
+ const reflected=[]
+ const markers=W.stations.map(({x,y,z})=>{
+@@ -278,7 +290,13 @@ export function start(update){
+   meadowAir()
+   const skyMesh=new T.Mesh(new T.SphereGeometry(238,36,18),skyMaterial);skyMesh.frustumCulled=false;skyMesh.renderOrder=-4;scene.add(skyMesh)
+   for(let o of [objects[1],objects[2],...W.rotors.flatMap(a=>[a.base,a.mesh])]){
+-   let m=o.clone();m.matrixAutoUpdate=false;m.frustumCulled=false;scene.add(m);reflected.push([o,m])
++   let m=o.clone()
++   if(o.userData.asset==='turbine'){
++    m.material=assetMaterial(assets.turbine,uniforms)
++    m.material.defines={TURBINE:1}
++    m.material.uniforms={...o.material.uniforms,mirrorSign:{value:-1}}
++   }
++   m.matrixAutoUpdate=false;m.frustumCulled=false;scene.add(m);reflected.push([o,m])
+   }
+   // Reuse the six tidal meshes. Clip their submerged bases in the mirror.
+   const mirrorStone=materials.column0.clone()
+@@ -296,7 +314,7 @@ export function start(update){
+   let water=new T.Mesh(grid,waterMaterial);water.position.z=11;water.rotation.x=-PI/2;water.renderOrder=-1;scene.add(water)
+  }else soft=new Software()
+  window.addEventListener('resize',resize);resize()
+- let last=0,lastMinute=-1
++ let last=0,lastMinute=-1,shadowIndex=0,firstShadows=true
+  function frame(t,frame){
+   if(soft){requestAnimationFrame(frameLoop);if(t-last<33)return}
+   let elapsed=last?min(1,max(0,(t-last)*.001)):0,dt=min(.105,elapsed);last=t;clock+=dt
+@@ -315,6 +333,12 @@ export function start(update){
+   update(dt,frame)
+   for(const bed of W.beds)sway(bed,clock,state.breeze)
+   for(let a of W.rotors)if(state.wind)a.mesh.rotation.z+=dt*.27
++  const shadowUpdates=firstShadows?W.rotors.length:1
++  for(let i=0;i<shadowUpdates;i++){
++   W.rotors[shadowIndex].shadow.update(uniforms.dir.value)
++   shadowIndex=(shadowIndex+1)%W.rotors.length
++  }
++  firstShadows=false
+   for(let a of W.birds){a.mesh.position.set(a.x+sin(clock*.13+a.t)*9,a.y+sin(clock*.7+a.t)*.53,a.z+cos(clock*.13+a.t)*6);a.mesh.rotation.y=clock*.13+a.t;a.mesh.scale.y=.71+sin(clock*4+a.t)*.58}
+   markers.forEach((m,i)=>{m.position.y=W.stations[i].y+.23+sin(clock*1.7)*.068;m.rotation.y=clock})
+   lights.forEach((o,i)=>{o.visible=i>2?state.house:state.lights;o.material.opacity=light.lamps;o.scale.setScalar(1.1+light.lamps*.86)})
+@@ -422,12 +446,21 @@ function draw(o,view){
+     let f=.67+.39*max(0,nx*sx+ny*sy+nz*sz)*light.glow+.14*max(0,ny)
+     let m=1-Math.exp(-max(0,dist-3)*(.012+max(0,1-abs(wy)*.1)*.007)),L=state.torch?1.48/(1+.18*dist*dist):0
+     p.r=(tx*f+L)*(1-m);p.g=(ty*f+L*.76)*(1-m);p.b=(tz*f+L*.47)*(1-m);p.f=m;p.ay=Y
++    if(o.userData.shadowIndex!==undefined){
++     const x=matrix[0]*v[l]+matrix[4]*Y+matrix[8]*v[l+2]+matrix[12]
++     const z=matrix[2]*v[l]+matrix[6]*Y+matrix[10]*v[l+2]+matrix[14]
++     const exposed=W.rotors[o.userData.shadowIndex].shadow.visibility(x,wy,z)
++     const key=exposed*max(0,nx*sx+ny*sy+nz*sz)*light.glow*(1.18-.64*light.night)
++     const sky=.5+.5*ny
++     const channel=i=>((1-sky)*light.haze[i]*.36+sky*(light.zenith[i]*.65+light.haze[i]*.35)*.74+key*light.beam[i])*(1-m)
++     p.r=channel(0);p.g=channel(1);p.b=channel(2)
++    }
+     p.u=uv[l*2/3]*512;p.v=uv[l*2/3+1]*512
+     if(p.z>=.055)count++
+     continue
+    }
+    let low=max(0,1-abs(v[l+1])*.1)
+-   let m=type===4?.56+.32*low:1-Math.exp(-max(0,dist-3)*(.012+low*(.007+.012*night)))
++   let m=type===4?.56+.32*low:1-Math.exp(-max(0,dist-3)*(.012+low*(.007+.012*light.night)))
+    let heat=max(0,1-abs(v[l]/dist-sx)*.95)*min(1,max(0,-v[l+2]/dist))*light.warm
+    let L=state.torch?1.48/(1+.18*dist*dist):0
+    let lamp=light.lamps*((state.lights?lit[l*2/3]:0)+(state.house?lit[l*2/3+1]:0))
+diff --git a/dist/turbine-shadow.js b/dist/turbine-shadow.js
+new file mode 100644
+index 0000000..366719e
+--- /dev/null
++++ b/dist/turbine-shadow.js
+@@ -0,0 +1,60 @@
++// Small light-space depth maps shared by both eyes and the water reflection.
++// Cache the stationary tower. Only the rotor needs redrawing as the blades turn.
++import * as T from './three.module.min.js'
++const size=160,span=1.24
++const up=new T.Vector3(0,1,0)
++function raster(geometry,matrix,depth){
++ const src=geometry.attributes.position.array,m=matrix.elements
++ const x=new Float64Array(3),y=new Float64Array(3),z=new Float64Array(3)
++ for(let i=0;i<src.length;i+=9){
++  for(let j=0;j<3;j++){
++   const k=i+3*j,a=src[k],b=src[k+1],c=src[k+2]
++   x[j]=(m[0]*a+m[4]*b+m[8]*c+m[12])*size-.5
++   y[j]=(m[1]*a+m[5]*b+m[9]*c+m[13])*size-.5
++   z[j]=m[2]*a+m[6]*b+m[10]*c+m[14]
++  }
++  const ax=x[1]-x[0],ay=y[1]-y[0],bx=x[2]-x[0],by=y[2]-y[0],det=ax*by-ay*bx
++  if(Math.abs(det)<1e-7)continue
++  const left=Math.max(0,Math.ceil(Math.min(...x))),right=Math.min(size-1,Math.floor(Math.max(...x)))
++  const top=Math.max(0,Math.ceil(Math.min(...y))),bottom=Math.min(size-1,Math.floor(Math.max(...y)))
++  for(let row=top;row<=bottom;row++)for(let col=left;col<=right;col++){
++   const dx=col-x[0],dy=row-y[0],u=(dx*by-dy*bx)/det,v=(ax*dy-ay*dx)/det
++   if(u<0||v<0||u+v>1)continue
++   const index=row*size+col,h=z[0]+u*(z[1]-z[0])+v*(z[2]-z[0])
++   if(h>depth[index])depth[index]=h
++  }
++ }
++}
++export function turbineShadow(turbine){
++ const fixed=new Float32Array(size*size),depth=new Float32Array(fixed.length)
++ const texture=new T.DataTexture(depth,size,size,T.RedFormat,T.FloatType)
++ const matrix=new T.Matrix4(),local=new T.Matrix4(),lastDir=new T.Vector3()
++ let angle=NaN
++ function update(direction){
++  const moved=lastDir.distanceToSquared(direction)>.000025
++  if(!moved&&angle===turbine.mesh.rotation.z)return
++  const {base,mesh,scale}=turbine
++  if(moved){
++   lastDir.copy(direction)
++   base.updateMatrixWorld()
++   const center=new T.Vector3(-.067,.5,0).applyMatrix4(base.matrixWorld)
++   const right=new T.Vector3().crossVectors(up,direction).normalize()
++   const sky=new T.Vector3().crossVectors(direction,right)
++   const k=1/(scale*span)
++   matrix.set(right.x*k,right.y*k,right.z*k,.5-right.dot(center)*k,
++    sky.x*k,sky.y*k,sky.z*k,.5-sky.dot(center)*k,
++    direction.x*k,direction.y*k,direction.z*k,.5-direction.dot(center)*k,0,0,0,1)
++   fixed.fill(0);raster(base.geometry,local.multiplyMatrices(matrix,base.matrixWorld),fixed)
++  }
++  mesh.updateMatrixWorld();angle=mesh.rotation.z
++  depth.set(fixed);raster(mesh.geometry,local.multiplyMatrices(matrix,mesh.matrixWorld),depth)
++  texture.needsUpdate=true
++ }
++ function visibility(x,y,z){
++  const m=matrix.elements
++  const s=Math.floor(size*(m[0]*x+m[4]*y+m[8]*z+m[12])),t=Math.floor(size*(m[1]*x+m[5]*y+m[9]*z+m[13]))
++  if(s<0||s>=size||t<0||t>=size)return 1
++  return depth[t*size+s]>m[2]*x+m[6]*y+m[10]*z+m[14]+.004?0:1
++ }
++ return {texture,matrix,update,visibility,size}
++}
+VESPER_TURBINE
