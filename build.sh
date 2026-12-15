@@ -1145,3 +1145,121 @@ index 5244944..949a2cb 100644
    let pose=xr.getCamera()
    visible=menu.obj.visible=audioPage=true
 VESPER_GESTURES
+
+# Weathered terrace paving ornament.
+git apply <<'VESPER_CARVING'
+diff --git a/dist/scene.js b/dist/scene.js
+index 73e1d43..ada2c29 100644
+--- a/dist/scene.js
++++ b/dist/scene.js
+@@ -1,3 +1,4 @@
++import {terraceInlay} from './terrace-inlay.js'
+ import {turbineShadow} from './turbine-shadow.js'
+ import {sway} from './flowers.js'
+ import {day,lighting} from './day.js'
+@@ -38,12 +39,18 @@ let light=lighting(day.minutes)
+ const fields=['zenith','haze','cloud','rim','beam','dir']
+ for(const f of fields)uniforms[f]={value:new T.Vector3()}
+ for(const f of ['warm','glowPower','night','lamps','shadowStrength','moon'])uniforms[f]={value:0}
++const pavingMask=terraceInlay()
++const carving=new T.CanvasTexture(pavingMask)
++carving.flipY=false
++carving.anisotropy=2
++uniforms.carving={value:carving}
++const carvingPixels=pavingMask.getContext('2d').getImageData(0,0,1024,1024).data
+ const solid=new T.ShaderMaterial({side:T.DoubleSide,uniforms,
+  vertexShader:`attribute vec3 pigment;attribute float kind;attribute vec2 warmth;varying vec3 col;varying vec3 wp;varying float type;varying vec2 st;varying vec2 lampPower;
+  void main(){vec4 p=modelMatrix*vec4(position,1.);wp=p.xyz;type=kind;col=pigment/255.;st=uv;lampPower=warmth;
+  gl_Position=projectionMatrix*viewMatrix*p;}`,
+  fragmentShader:`varying vec3 col; varying vec3 wp; varying float type; varying vec2 st;varying vec2 lampPower;
+- uniform sampler2D depthMap,rock;uniform vec2 lit;uniform vec3 tint,haze,dir,beam;uniform float night,lamp,lamps,warm,shadowStrength,glowPower;
++ uniform sampler2D depthMap,rock,carving;uniform vec2 lit;uniform vec3 tint,haze,dir,beam;uniform float night,lamp,lamps,warm,shadowStrength,glowPower;
+  ${shadowGLSL}
+  void main(){
+  vec3 v=wp-cameraPosition;
+@@ -56,6 +63,12 @@ const solid=new T.ShaderMaterial({side:T.DoubleSide,uniforms,
+  c=mix(c,c*vec3(.44,.51,.4),smoothstep(.63,.99,m.g)*.72);
+  float wet=smoothstep(.50,.71,m.b+m.r*.13);
+  float top=abs(normalize(cross(dFdx(wp),dFdy(wp))).y);
++ if(top>.94&&abs(wp.y-4.)<.010&&abs(wp.x)<5.98&&wp.z> -1.98&&wp.z<9.98){
++  vec2 ink=texture2D(carving,(wp.xz+vec2(6.,2.))/12.).rg;
++  float wear=smoothstep(.18,.67,m.r)*(.82+.18*m.b);
++  c*=1.-ink.r*wear*.65;
++  c+=ink.g*wear*vec3(.36,.28,.16);
++ }
+  float lobe=max(0.,dot(normalize(v.xz),normalize(dir.xz)));
+  shine=wet*top*top*(.08+.42*pow(lobe,21.)*glowPower)*(.28+m.r);
+  c*=1.-.16*wet;
+@@ -396,16 +409,24 @@ function raster(A,B,C,type){
+    }
+    let l=1,m=0,wet=0
+    if(type===0&&z>.027){let p=((((v/z)&511)<<9)+((u/z)&511))*4;wet=min(1,max(0,(noise[p+2]+noise[p]*.13-127)*.019));l=(.47+noise[p]*.00337+noise[p+2]*.00051)*(1-.16*wet);m=max(0,noise[p+1]-160)*.004;let fade=min(1,(z-.027)*15);m*=fade;l=1+(l-1)*fade;wet*=fade}
+-   let dark=0,glint=0
++   let dark=0,glint=0,inlay=0
+    if(type===0&&a.h!==-50){
+     let y=a.h
+     const worldX=u/z/(512*.395),worldZ=v/z/(512*.395)
++    if(abs(y-4)<.010&&abs(worldX)<5.98&&worldZ> -1.98&&worldZ<9.98){
++     const j=4*(Math.floor((worldZ+2)*1024/12)*1024+Math.floor((worldX+6)*1024/12))
++     const wear=min(1,max(0,(l-.5)*2))*min(1,z*8)
++     l*=1-carvingPixels[j]/255*wear*.65
++     const ivory=carvingPixels[j+1]/255*wear
++     // Adjust local pixel factors without changing the scanline interpolants.
++     inlay=ivory
++    }
+     const first=sampleShadow(frameA,worldX,y,worldZ)
+     dark=blendTime?first+(sampleShadow(frameB,worldX,y,worldZ)-first)*blendTime:first
+     glint=wet*(1-.21*dark)*(.28+l*.57)*spec[x]
+     dark*=light.shadow
+    }
+-   let i=j*4;px[i]=R*(l-m)*(1-dark*.14)+glint*sr;px[i+1]=G*(l-m*.74)*(1-dark*.115)+glint*sg;px[i+2]=B*(l-m*1.25)*(1-dark*.08)+glint*sb
++   let i=j*4;px[i]=R*(l-m+inlay*.72)*(1-dark*.14)+glint*sr;px[i+1]=G*(l-m*.74+inlay*.56)*(1-dark*.115)+glint*sg;px[i+2]=B*(l-m*1.25+inlay*.32)*(1-dark*.08)+glint*sb
+   }
+  }
+ }
+diff --git a/dist/terrace-inlay.js b/dist/terrace-inlay.js
+new file mode 100644
+index 0000000..1f77509
+--- /dev/null
++++ b/dist/terrace-inlay.js
+@@ -0,0 +1,39 @@
++// World-aligned carving mask. The red channel holds grooves, green holds pale tesserae.
++export function terraceInlay(){
++ const canvas=document.createElement('canvas')
++ canvas.width=canvas.height=1024
++ const g=canvas.getContext('2d'),k=canvas.width/12
++ g.fillStyle='black';g.fillRect(0,0,1024,1024)
++ g.scale(k,k);g.translate(6,2)
++ function line(points,width,color){
++  g.beginPath();points.forEach(([x,z],i)=>i?g.lineTo(x,z):g.moveTo(x,z))
++  g.lineWidth=width;g.strokeStyle=color;g.stroke()
++ }
++ function ring(radius,width,color){
++  g.beginPath();g.arc(0,0,radius,0,Math.PI*2);g.lineWidth=width;g.strokeStyle=color;g.stroke()
++ }
++ const groove='#dd0000',ivory='#00dc00'
++ for(const side of [-1,1]){
++  const x=side*1.83
++  for(const offset of [-.245,-.195,.195,.245])line([[x+offset,.14],[x+offset,9.68]],.024,groove)
++  for(let i=0;i<18;i++){
++   const z=.41+i*.52
++   const diamond=[[x,z-.22],[x+.16,z],[x,z+.22],[x-.16,z],[x,z-.22]]
++   line(diamond,.055,groove)
++   g.setLineDash([.069,.016]);line(diamond,.032,ivory);g.setLineDash([])
++  }
++ }
++ g.translate(0,3.35)
++ for(const r of [.35,.39,1.02,1.11,1.28,1.33])ring(r,.028,groove)
++ for(let i=0;i<40;i++){
++  g.save();g.rotate(i*Math.PI/20)
++  g.fillStyle=i%5===0?'#009900':ivory;g.fillRect(-.034,-1.246,.068,.093)
++  if(i%5===0){
++   const tip=i%10===0?.98:.77
++   line([[0,-.18],[-.12,-.46],[0,-tip],[.12,-.46],[0,-.18]],.032,groove)
++   g.beginPath();g.moveTo(0,-.27);g.lineTo(-.075,-.46);g.lineTo(0,-tip+.1);g.fill()
++  }
++  g.restore()
++ }
++ return canvas
++}
+VESPER_CARVING
