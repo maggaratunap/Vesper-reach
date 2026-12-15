@@ -1,0 +1,277 @@
+--- a/dist/scene.js
++++ b/dist/scene.js
+@@ -1,3 +1,4 @@
++import {atmosphereGLSL,giGLSL,exposureFor,gradeRGB,fogAmount,probeFactor} from './atmosphere.js'
+ import {terraceInlay} from './terrace-inlay.js'
+ import {turbineShadow} from './turbine-shadow.js'
+ import {sway} from './flowers.js'
+@@ -20,11 +21,20 @@
+  if(raw.byteLength!==4096*4096)throw Error('Invalid shadow atlas')
+  return new Uint8Array(raw)
+ }
+-const [assets,shade]=await Promise.all([loadAssets(),readBake()])
++async function readGI(){
++ const r=await fetch('./gi-probes.bin');if(!r.ok)throw Error('Indirect light bake unavailable')
++ const data=new Uint8Array(await r.arrayBuffer())
++ if(data.length!==45*24*97*4)throw Error('Invalid indirect light bake')
++ return data
++}
++const [assets,shade,giData]=await Promise.all([loadAssets(),readBake(),readGI()])
++const giProbes=new T.Data3DTexture(giData,45,24,97)
++giProbes.format=T.RGBAFormat;giProbes.type=T.UnsignedByteType
++giProbes.minFilter=giProbes.magFilter=T.LinearFilter;giProbes.unpackAlignment=1;giProbes.needsUpdate=true
+ const depthMap=new T.DataTexture(shade,4096,4096,T.RedFormat)
+ let frameA,frameB,blendTime
+ depthMap.needsUpdate=true
+-const uniforms={sunA:{value:new T.Vector4()},sunB:{value:new T.Vector4()},blendTime:{value:0},depthMap:{value:depthMap},lit:{value:new T.Vector2()},time:{value:0},air:{value:null},rock:{value:null},tint:{value:new T.Vector3(1,1,1)},lamp:{value:0},sun:{value:0}}
++const uniforms={giProbes:{value:giProbes},exposure:{value:1},sunA:{value:new T.Vector4()},sunB:{value:new T.Vector4()},blendTime:{value:0},depthMap:{value:depthMap},lit:{value:new T.Vector2()},time:{value:0},air:{value:null},rock:{value:null},tint:{value:new T.Vector3(1,1,1)},lamp:{value:0},sun:{value:0}}
+ const tint=uniforms.tint.value
+ const canvasData=async src=>{
+  let img=new Image();img.src=src;await img.decode()
+@@ -50,7 +60,9 @@
+  void main(){vec4 p=modelMatrix*vec4(position,1.);wp=p.xyz;type=kind;col=pigment/255.;st=uv;lampPower=warmth;
+  gl_Position=projectionMatrix*viewMatrix*p;}`,
+  fragmentShader:`varying vec3 col; varying vec3 wp; varying float type; varying vec2 st;varying vec2 lampPower;
+- uniform sampler2D depthMap,rock,carving;uniform vec2 lit;uniform vec3 tint,haze,dir,beam;uniform float night,lamp,lamps,warm,shadowStrength,glowPower;
++ uniform sampler2D depthMap,rock,carving;uniform vec2 lit;uniform vec3 tint;uniform float lamp,lamps,shadowStrength;
++ ${atmosphereGLSL}
++ ${giGLSL}
+  ${shadowGLSL}
+  void main(){
+  vec3 v=wp-cameraPosition;
+@@ -78,16 +90,17 @@
+  }
+  if(type>4.5)c*=mix(.12,.28+.94*lamps,type<5.5?lit.x:lit.y);
+  else if(abs(type-3.)>.1){
++ vec3 normal=normalize(cross(dFdx(wp),dFdy(wp)));
++ if(type<2.5&&wp.y>0.)c*=indirectFactor(wp,normal);
+  c*=tint+lamp*vec3(1.,.76,.47)/(1.+.18*d*d);
+  c+=mix(haze,beam,.55)*shine;
+  c+=vec3(1.,.51,.19)*dot(lampPower,lit)*lamps;
+  }
+  float low=1.-smoothstep(0.,10.,abs(wp.y));
+- float fog=1.-exp(-max(d-3.,0.)*(.012+low*(.007+.012*night)));
++ float fog=aerialFog(cameraPosition,wp);
+  if(abs(type-4.)<.1)fog=.56+.32*low;
+- float facing=max(0.,dot(normalize(v),dir));
+- vec3 mist=haze+vec3(.39,.106,-.037)*pow(facing,13.)*warm;
+- gl_FragColor=vec4(mix(c,mist,fog),1.);}`})
++ vec3 mist=aerialColor(normalize(v));
++ gl_FragColor=vec4(filmic(mix(c,mist,fog)),1.);}`})
+ // A soft angular profile shared by both eyes and the cached software sky.
+ const fan=new Uint8Array(1024)
+ for(let i=0;i<fan.length;i++){
+@@ -104,17 +117,28 @@
+ uniforms.shafts={value:shafts}
+ const skyMaterial=new T.ShaderMaterial({side:T.BackSide,depthWrite:false,uniforms,
+  vertexShader:`varying vec3 v; void main(){v=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);}`,
+- fragmentShader:`varying vec3 v;uniform sampler2D air,shafts;uniform vec3 zenith,haze,cloud,rim,beam,dir;uniform float time,warm,glowPower,night,moon;
++ fragmentShader:`varying vec3 v;uniform sampler2D air,shafts;uniform vec3 zenith,cloud,rim;uniform float time,moon;
++ ${atmosphereGLSL}
+  void main(){
+  vec3 q=normalize(v);vec2 uv=vec2(atan(q.x,-q.z)*.15915494+.5,clamp(q.y,.002,.998));
+  vec2 m=texture2D(air,uv+vec2(time*.00016,0.)).rg;
++ // Second wind layer: distant thin cirrus above the main maritime cloud bank.
++ vec2 high=texture2D(air,vec2(uv.x*2.+.17-time*.000075,clamp(uv.y*.72+.19,.002,.998))).rg;
+  float stars=texture2D(air,uv).b;
+  float h=clamp(q.y,0.,1.),a=clamp(h*3.,0.,1.);
+- vec3 color=mix(haze,zenith,1.-exp(-h*4.2));
++ float airMass=1./max(.12,h+.12);
++ float rayleigh=1.-exp(-h*3.2);
++ vec3 color=mix(haze,zenith,rayleigh);
++ float sunView=dot(q,dir);
++ float scatter=(.24+.76*sunView*sunView)*exp(-h*2.3)*(1.-night);
++ color+=vec3(.025,.056,.092)*scatter;
++ color=mix(color,aerialColor(q),.18*exp(-h*10.)*min(1.,airMass*.25));
++ float cirrus=smoothstep(.46,.83,high.x)*smoothstep(.04,.22,h)*(1.-night*.55)*.40;
++ color=mix(color,mix(cloud,rim,high.y*.47+.53),cirrus);
+  float d=max(0.,2.-2.*dot(q,dir));
+  float fire=warm/(1.+d*9.);
+  color+=vec3(.62,.24,.012)*fire;
+- vec3 overcast=mix(cloud,rim,m.y)+vec3(.58,.23,.04)*fire*(.22+m.y);
++ vec3 overcast=mix(cloud,rim,m.y)+vec3(.58,.23,.04)*fire*(.22+m.y)+beam*glowPower*pow(max(0.,sunView),9.)*.10*m.y;
+  color=mix(color,overcast,m.x*min(1.,h*6.));
+  color+=vec3(.76,.85,1.)*stars*night*(1.-m.x*.83)*a;
+  float disc=1.-smoothstep(.00082,.00104,d);
+@@ -130,7 +154,7 @@
+   float strength=glowPower*fade*(drop>0.?1.:.56)*(1.-.67*m.x);
+   color+=strength*(beam*.31*rays-color*.08);
+  }
+- gl_FragColor=vec4(color,1.);}`})
++ gl_FragColor=vec4(filmic(color),1.);}`})
+ const waterMaterial=new T.ShaderMaterial({uniforms,transparent:true,side:T.FrontSide,depthWrite:false,
+  vertexShader:`varying vec3 wp;varying float slope;uniform float time;
+  void main(){
+@@ -140,7 +164,8 @@
+  p.y+=fade*dot(sin(phase),vec2(.115,.052));
+  slope=fade*dot(cos(phase),vec2(.102,.071));
+  wp=p.xyz;gl_Position=projectionMatrix*viewMatrix*p;}`,
+- fragmentShader:`varying vec3 wp;varying float slope;uniform sampler2D rock;uniform vec3 haze,dir,beam,tint;uniform float time,glowPower;
++ fragmentShader:`varying vec3 wp;varying float slope;uniform sampler2D rock;uniform vec3 tint;uniform float time;
++ ${atmosphereGLSL}
+  void main(){
+  vec3 v=normalize(wp-cameraPosition);vec2 uv=wp.xz*vec2(.036,.14);
+  float w=texture2D(rock,uv+time*vec2(.009,.012)).r+texture2D(rock,uv*1.7-time*vec2(.016,.009)).r-1.1;
+@@ -160,7 +185,7 @@
+  col=mix(col,mix(haze,beam,.24),foam);
+  float veil=.12*smoothstep(18.,85.,length(wp-cameraPosition));
+  col=mix(col,haze,veil);
+- gl_FragColor=vec4(col,clamp(.57+w*.25+depth*.29+foam*.48,.32,.97));}`})
++ gl_FragColor=vec4(filmic(col),clamp(.57+w*.25+depth*.29+foam*.48,.32,.97));}`})
+ 
+ const objects=[]
+ function model(g,x=0,y=0,z=0){
+@@ -172,9 +197,7 @@
+   let n=B.sub(A).cross(C.sub(A)).normalize(),t=k[i/3]
+   let top=abs(n.y)>.56,side=abs(n.x)>.64
+   let direct=max(0,n.y*.54-n.z*.78-n.x*.31)
+-  let occlusion=g===W.land&&A.z>18.65&&A.z<31.7&&abs(A.x)<6.4&&A.y<7.92
+-  let f=t===3||t>4?1:t===4?.89+.18*direct:t===2?1.02:.64+.155*n.y+.64*direct
+-  if(occlusion&&t!==3)f*=.59
++  let f=t===3||t>4?1:t===4?.89+.18*direct:t===2?1.02:.74+.12*n.y+.42*direct
+   for(let j=i;j<i+9;j+=3){
+    let x=v[j],y=v[j+1],z=v[j+2]
+    let s=f
+@@ -345,7 +368,7 @@
+    tint.set(...light.tint)
+    for(let f of fields)uniforms[f].value.set(...light[f])
+    for(let f of ['warm','night','lamps','moon'])uniforms[f].value=+light[f]
+-   uniforms.glowPower.value=light.glow;uniforms.shadowStrength.value=light.shadow
++   uniforms.exposure.value=exposureFor(light);uniforms.glowPower.value=light.glow;uniforms.shadowStrength.value=light.shadow
+   }
+   update(dt,frame)
+   for(const bed of W.beds)sway(bed,clock,state.breeze)
+@@ -441,6 +464,19 @@
+  for(let k in p)p[k]=a[k]+t*(b[k]-a[k])
+  return p
+ }
++// Cache static probe samples only in the CPU fallback; day/night interpolation
++// then costs three scalar operations, even while the time dial is moving.
++function softwareGI(o,l,x,y,z,nx,ny,nz){
++ if(o!==objects[0]&&(!o.userData.asset||o.userData.shadowIndex!==undefined||abs(o.position.x)>11||o.position.z< -13||o.position.z>35))return [1,1,1]
++ const cache=o.userData.softwareGI||(o.userData.softwareGI=new Uint8Array(o.geometry.attributes.position.count*6))
++ const k=l*2
++ if(!cache[k]){
++  const day=probeFactor(giData,x,y,z,nx,ny,nz,0),night=probeFactor(giData,x,y,z,nx,ny,nz,1)
++  for(let j=0;j<3;j++){cache[k+j]=max(1,Math.round(day[j]*200));cache[k+3+j]=max(1,Math.round(night[j]*200))}
++ }
++ const n=light.night,a=1-n
++ return [(cache[k]*a+cache[k+3]*n)/200,(cache[k+1]*a+cache[k+4]*n)/200,(cache[k+2]*a+cache[k+5]*n)/200]
++}
+ function draw(o,view){
+  if(o.geometry.boundingSphere){sphere.copy(o.geometry.boundingSphere).applyMatrix4(o.matrixWorld);if(!frustum.intersectsSphere(sphere))return}
+  let e=new T.Matrix4().multiplyMatrices(view,o.matrixWorld).elements
+@@ -469,8 +505,10 @@
+     let Y=v[l+1],wy=matrix[1]*v[l]+matrix[5]*Y+matrix[9]*v[l+2]+matrix[13]
+     let nx=(matrix[0]*nrm[l]+matrix[4]*nrm[l+1]+matrix[8]*nrm[l+2])/scale,ny=(matrix[1]*nrm[l]+matrix[5]*nrm[l+1]+matrix[9]*nrm[l+2])/scale,nz=(matrix[2]*nrm[l]+matrix[6]*nrm[l+1]+matrix[10]*nrm[l+2])/scale
+     let f=.67+.39*max(0,nx*sx+ny*sy+nz*sz)*light.glow+.14*max(0,ny)
+-    let m=1-Math.exp(-max(0,dist-3)*(.012+max(0,1-abs(wy)*.1)*.007)),L=state.torch?1.48/(1+.18*dist*dist):0
+-    p.r=(tx*f+L)*(1-m);p.g=(ty*f+L*.76)*(1-m);p.b=(tz*f+L*.47)*(1-m);p.f=m;p.ay=Y
++    let m=fogAmount(dist,cam.matrixWorld.elements[13],wy,light.night),L=state.torch?1.48/(1+.18*dist*dist):0
++    const wx=matrix[0]*v[l]+matrix[4]*Y+matrix[8]*v[l+2]+matrix[12],wz=matrix[2]*v[l]+matrix[6]*Y+matrix[10]*v[l+2]+matrix[14]
++    const gi=softwareGI(o,l,wx,wy,wz,nx,ny,nz)
++    p.r=(tx*f*gi[0]+L)*(1-m);p.g=(ty*f*gi[1]+L*.76)*(1-m);p.b=(tz*f*gi[2]+L*.47)*(1-m);p.f=m;p.ay=Y
+     if(o.userData.shadowIndex!==undefined){
+      const x=matrix[0]*v[l]+matrix[4]*Y+matrix[8]*v[l+2]+matrix[12]
+      const z=matrix[2]*v[l]+matrix[6]*Y+matrix[10]*v[l+2]+matrix[14]
+@@ -485,14 +523,15 @@
+     continue
+    }
+    let low=max(0,1-abs(v[l+1])*.1)
+-   let m=type===4?.56+.32*low:1-Math.exp(-max(0,dist-3)*(.012+low*(.007+.012*light.night)))
++   let m=type===4?.56+.32*low:fogAmount(dist,cam.matrixWorld.elements[13],v[l+1],light.night)
+    let heat=max(0,1-abs(v[l]/dist-sx)*.95)*min(1,max(0,-v[l+2]/dist))*light.warm
+    let L=state.torch?1.48/(1+.18*dist*dist):0
+    let lamp=light.lamps*((state.lights?lit[l*2/3]:0)+(state.house?lit[l*2/3+1]:0))
+    let lum=type===3?1:type>4?(type===5?state.lights:state.house)?.28+.94*light.lamps:.12:0
+-   p.r=(c[l]*(lum||tx+L)+lamp*255)*(1-m)+(hr+.39*heat)*255*m
+-   p.g=(c[l+1]*(lum||ty+L*.76)+lamp*130)*(1-m)+(hg+.106*heat)*255*m
+-   p.b=(c[l+2]*(lum||tz+L*.47)+lamp*49)*(1-m)+(hb-.037*heat)*255*m
++   const gi=type<2.5&&o===objects[0]?softwareGI(o,l,v[l],v[l+1],v[l+2],0,.8,0):[1,1,1]
++   p.r=(c[l]*(lum||tx*gi[0]+L)+lamp*255)*(1-m)+(hr+.39*heat)*255*m
++   p.g=(c[l+1]*(lum||ty*gi[1]+L*.76)+lamp*130)*(1-m)+(hg+.106*heat)*255*m
++   p.b=(c[l+2]*(lum||tz*gi[2]+L*.47)+lamp*49)*(1-m)+(hb-.037*heat)*255*m
+    p.h=plane;p.f=0;p.ay=0
+    p.u=uv[l*2/3]*512;p.v=uv[l*2/3+1]*512
+    if(p.z>=.055)count++
+@@ -552,10 +591,13 @@
+     for(let x=0;x<width;x++){
+      let dx=(x-cx)/fx,q=1/sqrt(1+dx*dx+dy*dy),vx=e[0]*dx+e[4]*dy-e[8],vy=e[1]*dx+e[5]*dy-e[9],vz=e[2]*dx+e[6]*dy-e[10]
+      let i=(x+y*width)*4,u=angle(vx,-vz)*651.89865+2048
+-     let h=max(0,vy*q),v1=1/(1+h*4.2+h*h*11)
++     let h=max(0,vy*q),v1=Math.exp(-h*3.2)
+      let j=(((959-min(959,(h*960)|0))<<12)+((u|0)&4095))*4
+      let d=max(0,2-2*(vx*sx+vy*sy+vz*sz)*q)
+      let cover=sky[j]/255*min(1,h*6),cloudTone=sky[j+1]/255
++     let high=(((959-min(959,((h*.72+.19)*960)|0))<<12)+(((u*2+696)|0)&4095))*4
++     let cirrus=min(1,max(0,(sky[high]/255-.46)/.37))*min(1,max(0,(h-.04)/.18))*(1-night*.55)*.40
++     let highTone=sky[high+1]/255*.47+.53
+      let clear=1-cover,fire=warm/(1+d*9)*(clear+cover*(.22+cloudTone))
+      let ray=glow*(.76/(1+d*120)+.32/(1+d*16)+1.86*min(1,max(0,(.00104-d)/.00022)))*(1-.61*cover)
+      if(d<.64&&d>.001&&h>0&&!light.moon){
+@@ -564,7 +606,7 @@
+       ray+=glow*min(1,(d-.001)*77,(.64-d)*1.79,h*14)*(drop>0?1:.56)*(1-.67*cover)*(.31*f/255-.058)
+      }
+      let stars=sky[j+2]*night*(1-cover*.83)*min(1,h*3)
+-     let A=v1*clear,B=clear-A,C=cover*(1-cloudTone),F=cover*cloudTone
++     let A=v1*clear*(1-cirrus),B=(clear-v1*clear)*(1-cirrus),C=cover*(1-cloudTone)+clear*cirrus*(1-highTone),F=cover*cloudTone+clear*cirrus*highTone
+      this.bg[i]=255*(hr*A+zr*B+cr*C+rr*F+.62*fire+br*ray)+stars*.76
+      this.bg[i+1]=255*(hg*A+zg*B+cg*C+rg*F+.24*fire+bg*ray)+stars*.85
+      this.bg[i+2]=255*(hb*A+zb*B+cb*C+rb*F+.023*fire+bb*ray)+stars
+@@ -618,6 +660,11 @@
+     }
+    }
+   }
++  const exposure=exposureFor(light)
++  if(this.exposure!==exposure){
++   this.exposure=exposure;this.grade=Uint8Array.from({length:256},(_,i)=>Math.round(255*gradeRGB(i/255,i/255,i/255,exposure)[0]))
++  }
++  for(let i=0;i<px.length;i+=4){let peak=Math.max(px[i],px[i+1],px[i+2]);if(peak){let f=this.grade[peak]/peak;px[i]*=f;px[i+1]*=f;px[i+2]*=f}}
+   let ctx=this.ctx;ctx.putImageData(this.img,0,0)
+   function halo(o,gem=false){
+    if(!o.visible)return
+--- a/dist/asset-material.js
++++ b/dist/asset-material.js
+@@ -1,3 +1,4 @@
++import {atmosphereGLSL,giGLSL} from './atmosphere.js'
+ import {shadowGLSL} from './shadow.js'
+ import * as T from './three.module.min.js'
+ export function assetMaterial(asset,uniforms,group=0){
+@@ -5,8 +6,10 @@
+  vertexShader:`varying vec2 st;varying vec3 wp,nrm;varying float yy;
+  void main(){st=uv;yy=position.y;wp=(modelMatrix*vec4(position,1.)).xyz;nrm=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*vec4(wp,1.);}`,
+  fragmentShader:`varying vec2 st;varying vec3 wp,nrm;varying float yy;
+- uniform sampler2D albedo,detailNormal,materialMap,depthMap;uniform vec3 tint,haze,dir,beam;uniform vec2 lit;
+- uniform float night,lamp,lamps,warm,shadowStrength,glowPower,lampGroup;
++ uniform sampler2D albedo,detailNormal,materialMap,depthMap;uniform vec3 tint;uniform vec2 lit;
++ uniform float lamp,lamps,shadowStrength,lampGroup;
++ ${atmosphereGLSL}
++ ${giGLSL}
+  #ifdef TURBINE
+  uniform sampler2D turbineDepth;uniform mat4 turbineProjection;uniform float mirrorSign,shadowPixel;
+  uniform vec3 zenith;
+@@ -27,6 +30,7 @@
+  #endif
+  vec3 tex=texture2D(albedo,st).rgb,mat=texture2D(materialMap,st).rgb;
+  vec3 n=normalize(nrm)*(gl_FrontFacing?1.:-1.);
++ vec3 probeNormal=n;
+  vec3 dp1=dFdx(wp),dp2=dFdy(wp);vec2 du1=dFdx(st),du2=dFdy(st);
+  vec3 t=cross(dp2,n)*du1.x+cross(n,dp1)*du2.x,b=cross(dp2,n)*du1.y+cross(n,dp1)*du2.y;
+  float scale=1./sqrt(max(max(dot(t,t),dot(b,b)),1.e-12));
+@@ -51,12 +55,13 @@
+  float s=bakedShade(wp,.095);
+  c*=mix(vec3(1.),vec3(.60,.68,.79),s*shadowStrength);
+  }
++ c*=indirectFactor(wp,probeNormal);
+  c+=tex*lamp*vec3(1.,.76,.47)/(1.+.18*d*d);
+  float glass=step(.30,yy)*step(yy,.74)*smoothstep(.04,.25,tex.r-tex.b)*smoothstep(.22,.65,tex.r);
+  if(lampGroup>.5)c+=glass*vec3(1.,.56,.19)*lamps*(lampGroup<1.5?lit.x:lit.y)*.95;
+  float low=1.-smoothstep(0.,10.,abs(wp.y));
+- float fog=1.-exp(-max(d-3.,0.)*(.012+low*(.007+.012*night)));
+- vec3 mist=haze+vec3(.39,.106,-.037)*pow(max(0.,dot(normalize(-v),dir)),13.)*warm;
+- gl_FragColor=vec4(mix(c,mist,fog),1.);
++ float fog=aerialFog(cameraPosition,wp);
++ vec3 mist=aerialColor(normalize(-v));
++ gl_FragColor=vec4(filmic(mix(c,mist,fog)),1.);
+  }`})
+ }
