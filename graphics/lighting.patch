@@ -1,7 +1,7 @@
 --- a/dist/scene.js
 +++ b/dist/scene.js
 @@ -1,3 +1,4 @@
-+import {atmosphereGLSL,giGLSL,exposureFor,gradeRGB,fogAmount,probeFactor,enhanceLighting,cloudOpticsGLSL,cloudTransmission} from './atmosphere.js?v=sky5'
++import {atmosphereGLSL,giGLSL,exposureFor,gradeRGB,fogAmount,probeFactor,enhanceLighting,cloudOpticsGLSL,cloudTransmission} from './atmosphere.js?v=sun6'
  import {terraceInlay} from './terrace-inlay.js'
  import {turbineShadow} from './turbine-shadow.js'
  import {sway} from './flowers.js'
@@ -10,7 +10,7 @@
  import * as W from './world.js'
  import {loadAssets,turbineHub} from './assets.js'
 -import {assetMaterial} from './asset-material.js'
-+import {assetMaterial} from './asset-material.js?v=sky5'
++import {assetMaterial} from './asset-material.js?v=sun6'
  const {sin,cos,max,min,abs,sqrt,PI}=Math
  export const scene=new T.Scene(),rig=new T.Group(),cam=new T.PerspectiveCamera(65,1,.047,290)
  scene.add(rig);rig.add(cam)
@@ -104,7 +104,7 @@
  // A soft angular profile shared by both eyes and the cached software sky.
  const fan=new Uint8Array(1024)
  for(let i=0;i<fan.length;i++){
-@@ -104,33 +128,61 @@
+@@ -104,33 +128,66 @@
  uniforms.shafts={value:shafts}
  const skyMaterial=new T.ShaderMaterial({side:T.BackSide,depthWrite:false,uniforms,
   vertexShader:`varying vec3 v; void main(){v=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);}`,
@@ -126,6 +126,7 @@
   float stars=texture2D(air,uv).b;
   float h=clamp(q.y,0.,1.),a=clamp(h*3.,0.,1.);
 - vec3 color=mix(haze,zenith,1.-exp(-h*4.2));
+- float d=max(0.,2.-2.*dot(q,dir));
 + float airMass=1./max(.12,h+.12);
 + float rayleigh=1.-exp(-h*3.2);
 + vec3 color=mix(haze,zenith,rayleigh);
@@ -134,24 +135,29 @@
 + color+=vec3(.025,.056,.092)*scatter;
 + color=mix(color,aerialColor(q),.18*exp(-h*10.)*min(1.,airMass*.25));
 + float cirrus=smoothstep(.46,.83,high.x)*smoothstep(.04,.22,h)*(1.-night*.55)*mix(.40,.26,cinematic);
-+ color=mix(color,mix(cloud,rim,high.y*.47+.53),cirrus);
-  float d=max(0.,2.-2.*dot(q,dir));
++ // Compare density toward the light to find exposed edges on the moving bank.
++ vec2 towardLight=dir.xz*vec2(.008,.019);
++ float sunwardDensity=texture2D(air,uv+vec2(time*.00115,0.)+towardLight).r;
++ float face=clamp(.40+2.8*(m.x-sunwardDensity),0.,1.);
++ float facing=clamp(.5+.5*sunView,0.,1.);
++ float daylight=glowPower*(1.-moon)*(1.-night);
++ vec3 lightColor=mix(vec3(1.,.98,.92),vec3(1.,.58,.30),warm);
++ vec3 wisps=mix(cloud,rim,high.y*.47+.53);
++ wisps=mix(wisps,lightColor,daylight*facing*(.28+.27*high.y));
++ color=mix(color,wisps,cirrus);
++ float d=max(0.,2.-2.*sunView);
   float fire=warm/(1.+d*9.);
 - color+=vec3(.62,.24,.012)*fire;
 - vec3 overcast=mix(cloud,rim,m.y)+vec3(.58,.23,.04)*fire*(.22+m.y);
 - color=mix(color,overcast,m.x*min(1.,h*6.));
 - color+=vec3(.76,.85,1.)*stars*night*(1.-m.x*.83)*a;
 + color+=mix(vec3(.62,.24,.012),vec3(.42,.205,.075),cinematic)*fire;
-+ vec3 overcast=mix(cloud,rim,m.y)+vec3(.58,.23,.04)*fire*(.22+m.y)+beam*glowPower*pow(max(0.,sunView),9.)*.10*m.y;
++ float thickness=m.x;
++ float illumination=daylight*(.20+.80*facing*facing)*(.18+.82*face)*(1.-.66*thickness);
++ vec3 overcast=mix(cloud,rim,m.y);
++ overcast=mix(overcast,lightColor,clamp(illumination*1.65,0.,.92));
 + float cover=m.x*min(1.,h*6.);
-+ if(cinematic>.5){
-+  // Bright silver lining and distinct warm sun-facing cloud banks.
-+  float edge=smoothstep(.15,.48,m.x)*(1.-smoothstep(.52,.90,m.x));
-+  float edgeLight=pow(max(0.,sunView),5.)*glowPower;
-+  overcast=mix(cloud,rim,smoothstep(.12,.88,m.y));
-+  overcast+=beam*(edge*.14+m.y*.07)*edgeLight+vec3(.17,.068,.025)*fire*m.y;
-+  cover=mix(cover,smoothstep(.30,.84,m.x)*smoothstep(.01,.18,h)*.94,.48);
-+ }
++ if(cinematic>.5)cover=mix(cover,smoothstep(.30,.84,m.x)*smoothstep(.01,.18,h)*.94,.48);
 + // The cloud radiance and celestial radiance are separate. Both cloud
 + // layers sit between the viewer and the sun/moon/stars.
 + color=mix(color,overcast,cover);
@@ -179,7 +185,7 @@
  const waterMaterial=new T.ShaderMaterial({uniforms,transparent:true,side:T.FrontSide,depthWrite:false,
   vertexShader:`varying vec3 wp;varying float slope;uniform float time;
   void main(){
-@@ -140,7 +192,8 @@
+@@ -140,7 +197,8 @@
   p.y+=fade*dot(sin(phase),vec2(.115,.052));
   slope=fade*dot(cos(phase),vec2(.102,.071));
   wp=p.xyz;gl_Position=projectionMatrix*viewMatrix*p;}`,
@@ -189,7 +195,7 @@
   void main(){
   vec3 v=normalize(wp-cameraPosition);vec2 uv=wp.xz*vec2(.036,.14);
   float w=texture2D(rock,uv+time*vec2(.009,.012)).r+texture2D(rock,uv*1.7-time*vec2(.016,.009)).r-1.1;
-@@ -158,9 +211,16 @@
+@@ -158,9 +216,16 @@
   float wash=shallows*(crest*.74+.18*(1.-smoothstep(.1,1.3,distanceToShore)));
   float foam=wash*smoothstep(-.44,.24,w+.15);
   col=mix(col,mix(haze,beam,.24),foam);
@@ -209,7 +215,7 @@
  
  const objects=[]
  function model(g,x=0,y=0,z=0){
-@@ -172,9 +232,7 @@
+@@ -172,9 +237,7 @@
    let n=B.sub(A).cross(C.sub(A)).normalize(),t=k[i/3]
    let top=abs(n.y)>.56,side=abs(n.x)>.64
    let direct=max(0,n.y*.54-n.z*.78-n.x*.31)
@@ -220,7 +226,7 @@
    for(let j=i;j<i+9;j+=3){
     let x=v[j],y=v[j+1],z=v[j+2]
     let s=f
-@@ -331,21 +389,22 @@
+@@ -331,21 +394,22 @@
    let water=new T.Mesh(grid,waterMaterial);water.position.z=11;water.rotation.x=-PI/2;water.renderOrder=-1;scene.add(water)
   }else soft=new Software()
   window.addEventListener('resize',resize);resize()
@@ -247,7 +253,7 @@
    }
    update(dt,frame)
    for(const bed of W.beds)sway(bed,clock,state.breeze)
-@@ -441,6 +500,19 @@
+@@ -441,6 +505,19 @@
   for(let k in p)p[k]=a[k]+t*(b[k]-a[k])
   return p
  }
@@ -267,7 +273,7 @@
  function draw(o,view){
   if(o.geometry.boundingSphere){sphere.copy(o.geometry.boundingSphere).applyMatrix4(o.matrixWorld);if(!frustum.intersectsSphere(sphere))return}
   let e=new T.Matrix4().multiplyMatrices(view,o.matrixWorld).elements
-@@ -469,8 +541,10 @@
+@@ -469,8 +546,10 @@
      let Y=v[l+1],wy=matrix[1]*v[l]+matrix[5]*Y+matrix[9]*v[l+2]+matrix[13]
      let nx=(matrix[0]*nrm[l]+matrix[4]*nrm[l+1]+matrix[8]*nrm[l+2])/scale,ny=(matrix[1]*nrm[l]+matrix[5]*nrm[l+1]+matrix[9]*nrm[l+2])/scale,nz=(matrix[2]*nrm[l]+matrix[6]*nrm[l+1]+matrix[10]*nrm[l+2])/scale
      let f=.67+.39*max(0,nx*sx+ny*sy+nz*sz)*light.glow+.14*max(0,ny)
@@ -280,7 +286,7 @@
      if(o.userData.shadowIndex!==undefined){
       const x=matrix[0]*v[l]+matrix[4]*Y+matrix[8]*v[l+2]+matrix[12]
       const z=matrix[2]*v[l]+matrix[6]*Y+matrix[10]*v[l+2]+matrix[14]
-@@ -485,14 +559,16 @@
+@@ -485,14 +564,16 @@
      continue
     }
     let low=max(0,1-abs(v[l+1])*.1)
@@ -302,7 +308,7 @@
     p.h=plane;p.f=0;p.ay=0
     p.u=uv[l*2/3]*512;p.v=uv[l*2/3+1]*512
     if(p.z>=.055)count++
-@@ -531,8 +607,10 @@
+@@ -531,8 +612,10 @@
    rig.updateMatrixWorld();cam.updateMatrixWorld()
    const e=cam.matrixWorld.elements,view=cam.matrixWorldInverse
    frustum.setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(cam.projectionMatrix,view))
@@ -314,7 +320,7 @@
    if(key!==this.last){
     spec=new Float32Array(width)
     sr=255*(.45*hr+.55*br);sg=255*(.45*hg+.55*bg);sb=255*(.45*hb+.55*bb)
-@@ -551,23 +629,33 @@
+@@ -551,23 +634,42 @@
      let dy=(cy-y)/fx
      for(let x=0;x<width;x++){
       let dx=(x-cx)/fx,q=1/sqrt(1+dx*dx+dy*dy),vx=e[0]*dx+e[4]*dy-e[8],vy=e[1]*dx+e[5]*dy-e[9],vz=e[2]*dx+e[6]*dy-e[10]
@@ -351,14 +357,23 @@
 -     this.bg[i+1]=255*(hg*A+zg*B+cg*C+rg*F+.24*fire+bg*ray)+stars*.85
 -     this.bg[i+2]=255*(hb*A+zb*B+cb*C+rb*F+.023*fire+bb*ray)+stars
 +     let stars=sky[starIndex+2]*night*through[0]*min(1,h*3)
-+     let A=v1*clear*(1-cirrus),B=(clear-v1*clear)*(1-cirrus),C=cover*(1-cloudTone)+clear*cirrus*(1-highTone),F=cover*cloudTone+clear*cirrus*highTone
-+     this.bg[i]=255*(hr*A+zr*B+cr*C+rr*F+(state.cinematic?.42:.62)*fire+br*ray)+stars*.76
-+     this.bg[i+1]=255*(hg*A+zg*B+cg*C+rg*F+(state.cinematic?.205:.24)*fire+bg*ray)+stars*.85
-+     this.bg[i+2]=255*(hb*A+zb*B+cb*C+rb*F+(state.cinematic?.075:.023)*fire+bb*ray)+stars
++     const sunCol=Math.floor((u+windTime*.00115+sx*.008)*4096)&4095
++     const sunRow=959-Math.floor((.51+.225*deckZ+sz*.019)*960)
++     const thickness=sky[j]/255
++     const face=min(1,max(0,.40+2.8*(thickness-sky[((sunRow<<12)+sunCol)*4]/255)))
++     const facing=min(1,max(0,1-d*.25)),daylight=light.moon?0:glow*(1-night)
++     const bankLit=min(.92,1.65*daylight*(.20+.80*facing*facing)*(.18+.82*face)*(1-.66*thickness))
++     const wispLit=daylight*facing*(.28+.27*sky[high+1]/255)
++     const bank=cover*(1-bankLit),wisp=clear*cirrus*(1-wispLit)
++     const direct=cover*bankLit+clear*cirrus*wispLit
++     let A=v1*clear*(1-cirrus),B=(clear-v1*clear)*(1-cirrus),C=bank*(1-cloudTone)+wisp*(1-highTone),F=bank*cloudTone+wisp*highTone
++     this.bg[i]=255*(hr*A+zr*B+cr*C+rr*F+direct+(state.cinematic?.42:.62)*fire+br*ray)+stars*.76
++     this.bg[i+1]=255*(hg*A+zg*B+cg*C+rg*F+direct*(.98-.40*warm)+(state.cinematic?.205:.24)*fire+bg*ray)+stars*.85
++     this.bg[i+2]=255*(hb*A+zb*B+cb*C+rb*F+direct*(.92-.62*warm)+(state.cinematic?.075:.023)*fire+bb*ray)+stars
       this.bg[i+3]=255
      }
     }
-@@ -611,6 +699,10 @@
+@@ -611,6 +713,10 @@
      px[i]=255*(hr*.92*(1-depth)+tx*(.12*depth+w*.22)+br*shine)*L+px[q]*reflection
      px[i+1]=255*(hg*.92*(1-depth)+ty*(.265*depth+w*.22)+bg*shine)*L+px[q+1]*reflection
      px[i+2]=255*(hb*.92*(1-depth)+tz*(.31*depth+w*.22)+bb*shine)*L+px[q+2]*reflection
@@ -369,7 +384,7 @@
      if(foam>0){
       px[i]+=foam*(255*(hr*.76+br*.24)-px[i])
       px[i+1]+=foam*(255*(hg*.76+bg*.24)-px[i+1])
-@@ -618,6 +710,11 @@
+@@ -618,6 +724,11 @@
      }
     }
    }
@@ -384,7 +399,7 @@
 --- a/dist/asset-material.js
 +++ b/dist/asset-material.js
 @@ -1,3 +1,4 @@
-+import {atmosphereGLSL,giGLSL} from './atmosphere.js?v=sky5'
++import {atmosphereGLSL,giGLSL} from './atmosphere.js?v=sun6'
  import {shadowGLSL} from './shadow.js'
  import * as T from './three.module.min.js'
  export function assetMaterial(asset,uniforms,group=0){
@@ -455,10 +470,10 @@
  import {player,audioPanel} from './player.js'
  import * as T from './three.module.min.js'
 -import {rig,cam,canvas,scene,start,resize,state} from './scene.js'
-+import {rig,cam,canvas,scene,start,resize,state} from './scene.js?v=sky5'
++import {rig,cam,canvas,scene,start,resize,state} from './scene.js?v=sun6'
  import {destinations,stations,floorAt} from './world.js'
 -import {setupXR} from './vr.js'
-+import {setupXR} from './vr.js?v=sky5'
++import {setupXR} from './vr.js?v=sun6'
  const $=id=>document.getElementById(id),{PI,abs,sin,cos,max,min,hypot}=Math
  const icons={
   sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5M18.5 18.5 20 20M4 20l1.5-1.5M18.5 5.5 20 4',
@@ -505,7 +520,7 @@
 @@ -1,5 +1,5 @@
  import * as T from './three.module.min.js'
 -import {rig,scene,state} from './scene.js'
-+import {rig,scene,state} from './scene.js?v=sky5'
++import {rig,scene,state} from './scene.js?v=sun6'
  import {destinations} from './world.js'
  const V=T.Vector3,Q=T.Quaternion,{PI,abs,max,min}=Math
  const up=new V(0,1,0),forward=new V(0,0,-1)
@@ -525,7 +540,7 @@
  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
  <meta name="theme-color" content="#11232e"><title>Vesper Reach · Coastal ruins</title>
 -<link rel="stylesheet" href="style.css">
-+<link rel="stylesheet" href="style.css?v=sky5">
++<link rel="stylesheet" href="style.css?v=sun6">
  </head>
  <body>
  <canvas id="view" aria-label="First-person view of Vesper Reach. Use WASD to walk and drag to look around."></canvas>
@@ -542,7 +557,7 @@
  <dialog id="panel"><button id="close" aria-label="Close" data-i="close"></button><h2 id="heading"></h2><div id="content"></div></dialog>
  <div id="loading">Vesper Reach</div>
 -<script type="module" src="main.js"></script>
-+<script type="module" src="main.js?v=sky5"></script>
++<script type="module" src="main.js?v=sun6"></script>
  </body></html>
 --- a/dist/style.css
 +++ b/dist/style.css
