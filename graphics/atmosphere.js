@@ -10,28 +10,30 @@ float aerialFog(vec3 camera,vec3 world){
  float density=(airDensity(camera)+4.*airDensity((camera+world)*.5)+airDensity(world))/6.;
  float distance=length(v);
  if(cinematic<.5)return 1.-exp(-max(0.,distance-1.5)*(.0058+(.0135+.0055*night)*density));
- // Clear air at terrace elevation, concentrated mist over the ocean surface.
- float seaLayer=(exp(-max(0.,camera.y)*.24)+4.*exp(-max(0.,(camera.y+world.y)*.5)*.24)+exp(-max(0.,world.y)*.24))/6.;
- return 1.-exp(-max(0.,distance-4.)*(.0045+.017*seaLayer+.0025*night));
+ // Gradual maritime extinction: nearer objects retain definition, while
+ // offshore structures and elevated silhouettes share the same aerial veil.
+ float seaLayer=(exp(-max(0.,camera.y)*.105)+4.*exp(-max(0.,(camera.y+world.y)*.5)*.105)+exp(-max(0.,world.y)*.105))/6.;
+ float extinction=1.-exp(-max(0.,distance-2.5)*(.0063+.016*seaLayer+.0035*night));
+ return 1.-(1.-extinction)*(1.-.23*smoothstep(75.,170.,distance));
 }
 vec3 aerialColor(vec3 viewDir){
  float mu=max(0.,dot(viewDir,dir));
  float circumsolar=pow(mu,12.)*warm;
  float broad=pow(mu,3.)*glowPower*(1.-night);
  if(cinematic<.5)return haze+vec3(.31,.103,-.028)*circumsolar+beam*.043*broad;
- return haze+vec3(.24,.115,.016)*circumsolar+beam*.035*broad;
+ return haze+vec3(.115,.052,.010)*circumsolar+beam*.025*broad;
 }
 vec3 filmic(vec3 color){
  vec3 c=max(color,vec3(0.))*exposure;
  float l=dot(c,vec3(.2126,.7152,.0722));
  if(cinematic>.5){
-  // More visible filmic contrast; keep the illuminated amber edges and cool fill.
-  float toe=mix(.81,1.10,smoothstep(.035,.42,l));
+  // Restrained filmic contrast, with neutral stone and muted coastal colors.
+  float toe=mix(.91,1.035,smoothstep(.035,.42,l));
   c*=toe;
   float grey=dot(c,vec3(.2126,.7152,.0722));
-  c=max(vec3(0.),mix(vec3(grey),c,1.17));
+  c=max(vec3(0.),mix(vec3(grey),c,1.035));
   float peak=max(max(c.r,c.g),c.b);
-  float shoulder=.76+.24*(1.-exp(-max(0.,peak-.76)/.24));
+  float shoulder=.79+.21*(1.-exp(-max(0.,peak-.79)/.21));
   c*=min(1.,shoulder/max(peak,1.e-5));
   return mix(c,vec3(dot(c,vec3(.2126,.7152,.0722))),.055*smoothstep(.85,1.5,peak));
  }
@@ -61,8 +63,8 @@ vec3 indirectFactor(vec3 world,vec3 normal){
  float sky=mix(.48,1.10,g.a);
  vec3 bounce=g.rgb*mix(.82,.23,night);
  if(cinematic>.5){
-  sky=mix(.31,1.08,smoothstep(.10,.90,g.a));
-  bounce=g.rgb*mix(1.24,.52,night)*mix(vec3(1.13,.96,.83),vec3(.71,.86,1.18),night);
+  sky=mix(.40,1.08,smoothstep(.06,.94,g.a));
+  bounce=g.rgb*mix(.94,.33,night)*mix(vec3(1.06,.99,.92),vec3(.88,.96,1.10),night);
  }
  return vec3(sky)+bounce;
 }
@@ -70,26 +72,26 @@ vec3 indirectFactor(vec3 world,vec3 normal){
 const clamp=x=>Math.max(0,Math.min(1,x));
 const smooth=(a,b,x)=>{let t=clamp((x-a)/(b-a));return t*t*(3-2*t)};
 const mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
-// Deliberately a visibly different color palette while retaining source sun position.
+// Balanced coastal palette: restrained warmth and a shared neutral distance haze.
 export function enhanceLighting(l){
  const target=(day,golden,dark)=>mix(mix(day,golden,l.warm),dark,l.night);
  return {...l,
-  zenith:target([.11,.32,.60],[.15,.22,.39],[.016,.043,.10]),
-  haze:target([.61,.77,.88],[.82,.60,.47],[.20,.31,.45]),
-  cloud:target([.28,.38,.50],[.19,.18,.28],[.035,.075,.14]),
-  rim:target([.97,.97,.94],[1.,.73,.46],[.28,.40,.60]),
-  tint:mix(l.tint,target([.94,.96,1.],[.86,.76,.68],[.24,.32,.44]),.65),
-  beam:target([1.,.94,.79],[1.,.64,.35],[.58,.76,1.])
+  zenith:target([.19,.36,.55],[.15,.24,.36],[.024,.061,.125]),
+  haze:target([.76,.83,.89],[.69,.72,.77],[.28,.36,.48]),
+  cloud:target([.30,.39,.48],[.22,.27,.36],[.062,.11,.19]),
+  rim:target([.87,.90,.91],[.76,.68,.65],[.30,.38,.52]),
+  tint:mix(l.tint,target([.92,.95,.98],[.75,.71,.72],[.24,.32,.44]),.40),
+  beam:target([1.,.94,.84],[1.,.76,.57],[.64,.81,1.])
  };
 }
-export function exposureFor(l,enhanced=false){return enhanced?1.04+.17*l.night+.13*l.warm:1.025+.14*l.night+.035*l.warm}
+export function exposureFor(l,enhanced=false){return enhanced?1.02+.14*l.night+.045*l.warm:1.025+.14*l.night+.035*l.warm}
 export function gradeRGB(r,g,b,exposure,enhanced=false){
  let c=[Math.max(0,r)*exposure,Math.max(0,g)*exposure,Math.max(0,b)*exposure];
  const lum=.2126*c[0]+.7152*c[1]+.0722*c[2];
  if(enhanced){
-  c=c.map(x=>x*(.81+.29*smooth(.035,.42,lum)));
-  const grey=.2126*c[0]+.7152*c[1]+.0722*c[2];c=c.map(x=>Math.max(0,grey+(x-grey)*1.17));
-  const p=Math.max(...c),ratio=Math.min(1,(.76+.24*(1-Math.exp(-Math.max(0,p-.76)/.24)))/Math.max(p,1e-5));
+  c=c.map(x=>x*(.91+.125*smooth(.035,.42,lum)));
+  const grey=.2126*c[0]+.7152*c[1]+.0722*c[2];c=c.map(x=>Math.max(0,grey+(x-grey)*1.035));
+  const p=Math.max(...c),ratio=Math.min(1,(.79+.21*(1-Math.exp(-Math.max(0,p-.79)/.21)))/Math.max(p,1e-5));
   c=c.map(x=>x*ratio);const g=.2126*c[0]+.7152*c[1]+.0722*c[2],s=.055*smooth(.85,1.5,p);
   return c.map(x=>x+(g-x)*s);
  }
@@ -99,9 +101,9 @@ export function gradeRGB(r,g,b,exposure,enhanced=false){
  return c.map(x=>x+(grey-x)*s);
 }
 export function fogAmount(distance,cameraY,worldY,night,enhanced=false){
- const density=y=>Math.exp(-Math.max(0,y)*(enhanced?.24:.052));
+ const density=y=>Math.exp(-Math.max(0,y)*(enhanced?.105:.052));
  const d=(density(cameraY)+4*density((cameraY+worldY)*.5)+density(worldY))/6;
- return enhanced?1-Math.exp(-Math.max(0,distance-4)*(.0045+.017*d+.0025*night)):1-Math.exp(-Math.max(0,distance-1.5)*(.0058+(.0135+.0055*night)*d));
+ return enhanced?1-Math.exp(-Math.max(0,distance-2.5)*(.0063+.016*d+.0035*night))*(1-.23*smooth(75,170,distance)):1-Math.exp(-Math.max(0,distance-1.5)*(.0058+(.0135+.0055*night)*d));
 }
 export function probeFactor(data,x,y,z,nx,ny,nz,night,enhanced=false){
  const p=[(x+nx*.28+11)*2,(y+ny*.28)*2,(z+nz*.28+13)*2],bounds=[44,23,96];
@@ -113,7 +115,7 @@ export function probeFactor(data,x,y,z,nx,ny,nz,night,enhanced=false){
   const offset=4*(ix+45*(iy+24*iz)),w=(dx?f[0]:1-f[0])*(dy?f[1]:1-f[1])*(dz?f[2]:1-f[2]);
   for(let c=0;c<4;c++)g[c]+=w*data[offset+c]/255;
  }
- const fade=smooth(0,.025,edge),sky=enhanced?.31+.77*smooth(.10,.90,g[3]):.48+.62*g[3],bounce=enhanced?1.24-.72*night:.82-.59*night;
- if(enhanced)return g.slice(0,3).map((v,i)=>1+(sky+v*bounce*mix([1.13,.96,.83],[.71,.86,1.18],night)[i]-1)*fade);
+ const fade=smooth(0,.025,edge),sky=enhanced?.40+.68*smooth(.06,.94,g[3]):.48+.62*g[3],bounce=enhanced?.94-.61*night:.82-.59*night;
+ if(enhanced)return g.slice(0,3).map((v,i)=>1+(sky+v*bounce*mix([1.06,.99,.92],[.88,.96,1.10],night)[i]-1)*fade);
  return g.slice(0,3).map(v=>1+(sky+v*bounce-1)*fade);
 }

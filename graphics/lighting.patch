@@ -1,7 +1,7 @@
 --- a/dist/scene.js
 +++ b/dist/scene.js
 @@ -1,3 +1,4 @@
-+import {atmosphereGLSL,giGLSL,exposureFor,gradeRGB,fogAmount,probeFactor,enhanceLighting} from './atmosphere.js?v=cinematic2'
++import {atmosphereGLSL,giGLSL,exposureFor,gradeRGB,fogAmount,probeFactor,enhanceLighting} from './atmosphere.js?v=balanced3'
  import {terraceInlay} from './terrace-inlay.js'
  import {turbineShadow} from './turbine-shadow.js'
  import {sway} from './flowers.js'
@@ -10,7 +10,7 @@
  import * as W from './world.js'
  import {loadAssets,turbineHub} from './assets.js'
 -import {assetMaterial} from './asset-material.js'
-+import {assetMaterial} from './asset-material.js?v=cinematic2'
++import {assetMaterial} from './asset-material.js?v=balanced3'
  const {sin,cos,max,min,abs,sqrt,PI}=Math
  export const scene=new T.Scene(),rig=new T.Group(),cam=new T.PerspectiveCamera(65,1,.047,290)
  scene.add(rig);rig.add(cam)
@@ -63,7 +63,7 @@
   if(type<.5){
   vec3 m=mix(texture2D(rock,st).rgb,vec3(.55,.5,.43),smoothstep(14.,38.,d));
   c*=.47+m.r*.86+m.b*.13;
-@@ -73,21 +86,30 @@
+@@ -73,21 +86,32 @@
   shine=wet*top*top*(.08+.42*pow(lobe,21.)*glowPower)*(.28+m.r);
   c*=1.-.16*wet;
   if(abs(wp.x)<10.5&&wp.z>-12.){
@@ -79,9 +79,11 @@
 + if(cinematic>.5&&type<2.5){
 +  float facing=max(0.,dot(surfaceNormal,dir));
 +  if(type>1.5)facing=abs(dot(surfaceNormal,dir))*.55;
-+  float sunKey=facing*(1.-occluded)*glowPower*mix(1.14,.38,night);
-+  vec3 fill=mix(vec3(.57,.72,.98),vec3(.68,.82,1.08),night)*indirect;
-+  vec3 lighting=fill*tint*.92+beam*sunKey*mix(1.13,.52,night);
++  float sunKey=facing*(1.-occluded)*glowPower*mix(.84,.30,night);
++  vec3 fill=mix(vec3(.75,.84,.97),vec3(.78,.89,1.04),night)*indirect;
++  vec3 directFill=fill*tint*.96+beam*sunKey*mix(.90,.42,night);
++  vec3 classicFill=tint*indirect*mix(vec3(1.),vec3(.44,.54,.68),occluded);
++  vec3 lighting=mix(classicFill,directFill,.50);
 +  c*=lighting+lamp*vec3(1.,.76,.47)/(1.+.18*d*d);
 + }else{
 +  c*=indirect*(tint+lamp*vec3(1.,.76,.47)/(1.+.18*d*d));
@@ -91,17 +93,18 @@
   }
   float low=1.-smoothstep(0.,10.,abs(wp.y));
 - float fog=1.-exp(-max(d-3.,0.)*(.012+low*(.007+.012*night)));
-+ float fog=aerialFog(cameraPosition,wp);
-  if(abs(type-4.)<.1)fog=.56+.32*low;
+- if(abs(type-4.)<.1)fog=.56+.32*low;
 - float facing=max(0.,dot(normalize(v),dir));
 - vec3 mist=haze+vec3(.39,.106,-.037)*pow(facing,13.)*warm;
 - gl_FragColor=vec4(mix(c,mist,fog),1.);}`})
++ float fog=aerialFog(cameraPosition,wp);
++ if(abs(type-4.)<.1)fog=cinematic>.5?max(fog,.62+.28*low):.56+.32*low;
 + vec3 mist=aerialColor(normalize(v));
 + gl_FragColor=vec4(filmic(mix(c,mist,fog)),1.);}`})
  // A soft angular profile shared by both eyes and the cached software sky.
  const fan=new Uint8Array(1024)
  for(let i=0;i<fan.length;i++){
-@@ -104,22 +126,42 @@
+@@ -104,22 +128,42 @@
  uniforms.shafts={value:shafts}
  const skyMaterial=new T.ShaderMaterial({side:T.BackSide,depthWrite:false,uniforms,
   vertexShader:`varying vec3 v; void main(){v=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);}`,
@@ -127,9 +130,10 @@
 + color=mix(color,mix(cloud,rim,high.y*.47+.53),cirrus);
   float d=max(0.,2.-2.*dot(q,dir));
   float fire=warm/(1.+d*9.);
-  color+=vec3(.62,.24,.012)*fire;
+- color+=vec3(.62,.24,.012)*fire;
 - vec3 overcast=mix(cloud,rim,m.y)+vec3(.58,.23,.04)*fire*(.22+m.y);
 - color=mix(color,overcast,m.x*min(1.,h*6.));
++ color+=mix(vec3(.62,.24,.012),vec3(.42,.205,.075),cinematic)*fire;
 + vec3 overcast=mix(cloud,rim,m.y)+vec3(.58,.23,.04)*fire*(.22+m.y)+beam*glowPower*pow(max(0.,sunView),9.)*.10*m.y;
 + float cover=m.x*min(1.,h*6.);
 + if(cinematic>.5){
@@ -137,31 +141,31 @@
 +  float edge=smoothstep(.15,.48,m.x)*(1.-smoothstep(.52,.90,m.x));
 +  float edgeLight=pow(max(0.,sunView),5.)*glowPower;
 +  overcast=mix(cloud,rim,smoothstep(.12,.88,m.y));
-+  overcast+=beam*(edge*.32+m.y*.13)*edgeLight+vec3(.32,.09,.008)*fire*m.y;
-+  cover=smoothstep(.36,.84,m.x)*smoothstep(.01,.18,h)*.94;
++  overcast+=beam*(edge*.14+m.y*.07)*edgeLight+vec3(.17,.068,.025)*fire*m.y;
++  cover=mix(cover,smoothstep(.30,.84,m.x)*smoothstep(.01,.18,h)*.94,.48);
 + }
 + color=mix(color,overcast,cover);
   color+=vec3(.76,.85,1.)*stars*night*(1.-m.x*.83)*a;
   float disc=1.-smoothstep(.00082,.00104,d);
   float halo=.76/(1.+d*120.)+.32/(1.+d*16.);
 - color+=beam*glowPower*(halo+disc*1.86)*(1.-.61*m.x);
-+ color+=beam*glowPower*(halo+disc*mix(1.86,2.4,cinematic))*(1.-.61*mix(m.x,cover,cinematic));
++ color+=beam*glowPower*(halo+disc*mix(1.86,2.05,cinematic))*(1.-.61*mix(m.x,cover,cinematic));
   // Project onto the sky relative to the sun, behind all opaque silhouettes.
   if(d<.64 && h>0. && moon<.5){
    float drop=dir.y-q.y;
-@@ -128,9 +170,9 @@
+@@ -128,9 +172,9 @@
    float rays=texture2D(shafts,vec2(.5+.5*slope,.5)).r;
    float fade=smoothstep(.001,.014,d)*(1.-smoothstep(.08,.64,d))*smoothstep(0.,.07,h);
    float strength=glowPower*fade*(drop>0.?1.:.56)*(1.-.67*m.x);
 -  color+=strength*(beam*.31*rays-color*.08);
-+  color+=strength*(beam*mix(.31,.57,cinematic)*rays-color*.08);
++  color+=strength*(beam*mix(.31,.38,cinematic)*rays-color*.08);
   }
 - gl_FragColor=vec4(color,1.);}`})
 + gl_FragColor=vec4(filmic(color),1.);}`})
  const waterMaterial=new T.ShaderMaterial({uniforms,transparent:true,side:T.FrontSide,depthWrite:false,
   vertexShader:`varying vec3 wp;varying float slope;uniform float time;
   void main(){
-@@ -140,7 +182,8 @@
+@@ -140,7 +184,8 @@
   p.y+=fade*dot(sin(phase),vec2(.115,.052));
   slope=fade*dot(cos(phase),vec2(.102,.071));
   wp=p.xyz;gl_Position=projectionMatrix*viewMatrix*p;}`,
@@ -171,16 +175,27 @@
   void main(){
   vec3 v=normalize(wp-cameraPosition);vec2 uv=wp.xz*vec2(.036,.14);
   float w=texture2D(rock,uv+time*vec2(.009,.012)).r+texture2D(rock,uv*1.7-time*vec2(.016,.009)).r-1.1;
-@@ -160,7 +203,7 @@
+@@ -158,9 +203,16 @@
+  float wash=shallows*(crest*.74+.18*(1.-smoothstep(.1,1.3,distanceToShore)));
+  float foam=wash*smoothstep(-.44,.24,w+.15);
   col=mix(col,mix(haze,beam,.24),foam);
-  float veil=.12*smoothstep(18.,85.,length(wp-cameraPosition));
-  col=mix(col,haze,veil);
+- float veil=.12*smoothstep(18.,85.,length(wp-cameraPosition));
+- col=mix(col,haze,veil);
 - gl_FragColor=vec4(col,clamp(.57+w*.25+depth*.29+foam*.48,.32,.97));}`})
-+ gl_FragColor=vec4(filmic(col),clamp(.57+w*.25+depth*.29+foam*.48,.32,.97));}`})
++ float waterDistance=length(wp-cameraPosition);
++ float veil=.12*smoothstep(18.,85.,waterDistance);
++ float alpha=clamp(.57+w*.25+depth*.29+foam*.48,.32,.97);
++ if(cinematic>.5){
++  // Fade reflections and the waterline toward the same aerial color as the ruins.
++  float farVeil=smoothstep(28.,155.,waterDistance)*.62;
++  col=mix(col,aerialColor(v),max(veil,farVeil));
++  alpha=mix(alpha,.90,farVeil*.55);
++ }else col=mix(col,haze,veil);
++ gl_FragColor=vec4(filmic(col),alpha);}`})
  
  const objects=[]
  function model(g,x=0,y=0,z=0){
-@@ -172,9 +215,7 @@
+@@ -172,9 +224,7 @@
    let n=B.sub(A).cross(C.sub(A)).normalize(),t=k[i/3]
    let top=abs(n.y)>.56,side=abs(n.x)>.64
    let direct=max(0,n.y*.54-n.z*.78-n.x*.31)
@@ -191,7 +206,7 @@
    for(let j=i;j<i+9;j+=3){
     let x=v[j],y=v[j+1],z=v[j+2]
     let s=f
-@@ -331,21 +372,22 @@
+@@ -331,21 +381,22 @@
    let water=new T.Mesh(grid,waterMaterial);water.position.z=11;water.rotation.x=-PI/2;water.renderOrder=-1;scene.add(water)
   }else soft=new Software()
   window.addEventListener('resize',resize);resize()
@@ -218,7 +233,7 @@
    }
    update(dt,frame)
    for(const bed of W.beds)sway(bed,clock,state.breeze)
-@@ -441,6 +483,19 @@
+@@ -441,6 +492,19 @@
   for(let k in p)p[k]=a[k]+t*(b[k]-a[k])
   return p
  }
@@ -238,7 +253,7 @@
  function draw(o,view){
   if(o.geometry.boundingSphere){sphere.copy(o.geometry.boundingSphere).applyMatrix4(o.matrixWorld);if(!frustum.intersectsSphere(sphere))return}
   let e=new T.Matrix4().multiplyMatrices(view,o.matrixWorld).elements
-@@ -469,8 +524,10 @@
+@@ -469,8 +533,10 @@
      let Y=v[l+1],wy=matrix[1]*v[l]+matrix[5]*Y+matrix[9]*v[l+2]+matrix[13]
      let nx=(matrix[0]*nrm[l]+matrix[4]*nrm[l+1]+matrix[8]*nrm[l+2])/scale,ny=(matrix[1]*nrm[l]+matrix[5]*nrm[l+1]+matrix[9]*nrm[l+2])/scale,nz=(matrix[2]*nrm[l]+matrix[6]*nrm[l+1]+matrix[10]*nrm[l+2])/scale
      let f=.67+.39*max(0,nx*sx+ny*sy+nz*sz)*light.glow+.14*max(0,ny)
@@ -251,13 +266,15 @@
      if(o.userData.shadowIndex!==undefined){
       const x=matrix[0]*v[l]+matrix[4]*Y+matrix[8]*v[l+2]+matrix[12]
       const z=matrix[2]*v[l]+matrix[6]*Y+matrix[10]*v[l+2]+matrix[14]
-@@ -485,14 +542,15 @@
+@@ -485,14 +551,16 @@
      continue
     }
     let low=max(0,1-abs(v[l+1])*.1)
 -   let m=type===4?.56+.32*low:1-Math.exp(-max(0,dist-3)*(.012+low*(.007+.012*light.night)))
-+   let m=type===4?.56+.32*low:fogAmount(dist,cam.matrixWorld.elements[13],v[l+1],light.night,state.cinematic)
-    let heat=max(0,1-abs(v[l]/dist-sx)*.95)*min(1,max(0,-v[l+2]/dist))*light.warm
+-   let heat=max(0,1-abs(v[l]/dist-sx)*.95)*min(1,max(0,-v[l+2]/dist))*light.warm
++   let m=fogAmount(dist,cam.matrixWorld.elements[13],v[l+1],light.night,state.cinematic)
++   if(type===4)m=state.cinematic?max(m,.62+.28*low):.56+.32*low
++   let heat=max(0,1-abs(v[l]/dist-sx)*.95)*min(1,max(0,-v[l+2]/dist))*light.warm*(state.cinematic?.38:1)
     let L=state.torch?1.48/(1+.18*dist*dist):0
     let lamp=light.lamps*((state.lights?lit[l*2/3]:0)+(state.house?lit[l*2/3+1]:0))
     let lum=type===3?1:type>4?(type===5?state.lights:state.house)?.28+.94*light.lamps:.12:0
@@ -271,7 +288,7 @@
     p.h=plane;p.f=0;p.ay=0
     p.u=uv[l*2/3]*512;p.v=uv[l*2/3+1]*512
     if(p.z>=.055)count++
-@@ -531,7 +589,7 @@
+@@ -531,7 +599,7 @@
    rig.updateMatrixWorld();cam.updateMatrixWorld()
    const e=cam.matrixWorld.elements,view=cam.matrixWorldInverse
    frustum.setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(cam.projectionMatrix,view))
@@ -280,7 +297,7 @@
    let {haze:[hr,hg,hb],zenith:[zr,zg,zb],cloud:[cr,cg,cb],rim:[rr,rg,rb],dir:[sx,sy,sz],beam:[br,bg,bb],glow,warm,night}=light
    if(key!==this.last){
     spec=new Float32Array(width)
-@@ -552,10 +610,13 @@
+@@ -552,10 +620,14 @@
      for(let x=0;x<width;x++){
       let dx=(x-cx)/fx,q=1/sqrt(1+dx*dx+dy*dy),vx=e[0]*dx+e[4]*dy-e[8],vy=e[1]*dx+e[5]*dy-e[9],vz=e[2]*dx+e[6]*dy-e[10]
       let i=(x+y*width)*4,u=angle(vx,-vz)*651.89865+2048
@@ -288,24 +305,41 @@
 +     let h=max(0,vy*q),v1=Math.exp(-h*3.2)
       let j=(((959-min(959,(h*960)|0))<<12)+((u|0)&4095))*4
       let d=max(0,2-2*(vx*sx+vy*sy+vz*sz)*q)
--     let cover=sky[j]/255*min(1,h*6),cloudTone=sky[j+1]/255
-+     let cover=state.cinematic?min(1,max(0,(sky[j]/255-.36)/.48))*min(1,max(0,(h-.01)/.17))*.94:sky[j]/255*min(1,h*6),cloudTone=sky[j+1]/255
+      let cover=sky[j]/255*min(1,h*6),cloudTone=sky[j+1]/255
++     if(state.cinematic)cover=cover*.52+.48*min(1,max(0,(sky[j]/255-.30)/.54))*min(1,max(0,(h-.01)/.17))*.94
 +     let high=(((959-min(959,((h*.72+.19)*960)|0))<<12)+(((u*2+696)|0)&4095))*4
 +     let cirrus=min(1,max(0,(sky[high]/255-.46)/.37))*min(1,max(0,(h-.04)/.18))*(1-night*.55)*.40
 +     let highTone=sky[high+1]/255*.47+.53
       let clear=1-cover,fire=warm/(1+d*9)*(clear+cover*(.22+cloudTone))
       let ray=glow*(.76/(1+d*120)+.32/(1+d*16)+1.86*min(1,max(0,(.00104-d)/.00022)))*(1-.61*cover)
       if(d<.64&&d>.001&&h>0&&!light.moon){
-@@ -564,7 +625,7 @@
+@@ -564,10 +636,10 @@
        ray+=glow*min(1,(d-.001)*77,(.64-d)*1.79,h*14)*(drop>0?1:.56)*(1-.67*cover)*(.31*f/255-.058)
       }
       let stars=sky[j+2]*night*(1-cover*.83)*min(1,h*3)
 -     let A=v1*clear,B=clear-A,C=cover*(1-cloudTone),F=cover*cloudTone
+-     this.bg[i]=255*(hr*A+zr*B+cr*C+rr*F+.62*fire+br*ray)+stars*.76
+-     this.bg[i+1]=255*(hg*A+zg*B+cg*C+rg*F+.24*fire+bg*ray)+stars*.85
+-     this.bg[i+2]=255*(hb*A+zb*B+cb*C+rb*F+.023*fire+bb*ray)+stars
 +     let A=v1*clear*(1-cirrus),B=(clear-v1*clear)*(1-cirrus),C=cover*(1-cloudTone)+clear*cirrus*(1-highTone),F=cover*cloudTone+clear*cirrus*highTone
-      this.bg[i]=255*(hr*A+zr*B+cr*C+rr*F+.62*fire+br*ray)+stars*.76
-      this.bg[i+1]=255*(hg*A+zg*B+cg*C+rg*F+.24*fire+bg*ray)+stars*.85
-      this.bg[i+2]=255*(hb*A+zb*B+cb*C+rb*F+.023*fire+bb*ray)+stars
-@@ -618,6 +679,11 @@
++     this.bg[i]=255*(hr*A+zr*B+cr*C+rr*F+(state.cinematic?.42:.62)*fire+br*ray)+stars*.76
++     this.bg[i+1]=255*(hg*A+zg*B+cg*C+rg*F+(state.cinematic?.205:.24)*fire+bg*ray)+stars*.85
++     this.bg[i+2]=255*(hb*A+zb*B+cb*C+rb*F+(state.cinematic?.075:.023)*fire+bb*ray)+stars
+      this.bg[i+3]=255
+     }
+    }
+@@ -611,6 +683,10 @@
+     px[i]=255*(hr*.92*(1-depth)+tx*(.12*depth+w*.22)+br*shine)*L+px[q]*reflection
+     px[i+1]=255*(hg*.92*(1-depth)+ty*(.265*depth+w*.22)+bg*shine)*L+px[q+1]*reflection
+     px[i+2]=255*(hb*.92*(1-depth)+tz*(.31*depth+w*.22)+bb*shine)*L+px[q+2]*reflection
++    if(state.cinematic){
++     const f=min(1,max(0,(D-28)/127))*.56;
++     px[i]+=f*(255*hr-px[i]);px[i+1]+=f*(255*hg-px[i+1]);px[i+2]+=f*(255*hb-px[i+2]);
++    }
+     if(foam>0){
+      px[i]+=foam*(255*(hr*.76+br*.24)-px[i])
+      px[i+1]+=foam*(255*(hg*.76+bg*.24)-px[i+1])
+@@ -618,6 +694,11 @@
      }
     }
    }
@@ -320,7 +354,7 @@
 --- a/dist/asset-material.js
 +++ b/dist/asset-material.js
 @@ -1,3 +1,4 @@
-+import {atmosphereGLSL,giGLSL} from './atmosphere.js?v=cinematic2'
++import {atmosphereGLSL,giGLSL} from './atmosphere.js?v=balanced3'
  import {shadowGLSL} from './shadow.js'
  import * as T from './three.module.min.js'
  export function assetMaterial(asset,uniforms,group=0){
@@ -353,7 +387,7 @@
   float shine=pow(max(dot(n,normalize(dir+normalize(v))),0.),mix(90.,5.,mat.g))*(.045+.31*mat.b)*glowPower;
   c+=beam*shine;
   #ifdef TURBINE
-@@ -49,14 +54,24 @@
+@@ -49,14 +54,26 @@
   #endif
   if(abs(wp.x)<10.5&&wp.z>-12.&&wp.y>0.){
   float s=bakedShade(wp,.095);
@@ -364,9 +398,11 @@
 + vec3 indirect=indirectFactor(wp,probeNormal);
 + #ifndef TURBINE
 + if(cinematic>.5){
-+  vec3 skyFill=vec3(.56,.71,.94)*tint*indirect;
-+  float key=direct*glowPower*(1.-occluded)*mix(1.34,.28,night);
-+  c=tex*(skyFill+beam*key)+beam*shine*(1.-occluded);
++  vec3 skyFill=vec3(.74,.83,.97)*tint*indirect;
++  float key=direct*glowPower*(1.-occluded)*mix(.93,.25,night);
++  vec3 older=c*indirect*mix(vec3(1.),vec3(.60,.68,.79),occluded);
++  vec3 improved=tex*(skyFill+beam*key)+beam*shine*(1.-occluded);
++  c=mix(older,improved,.52);
 + }else
 + #endif
 + c*=indirect;
@@ -389,10 +425,10 @@
  import {player,audioPanel} from './player.js'
  import * as T from './three.module.min.js'
 -import {rig,cam,canvas,scene,start,resize,state} from './scene.js'
-+import {rig,cam,canvas,scene,start,resize,state} from './scene.js?v=cinematic2'
++import {rig,cam,canvas,scene,start,resize,state} from './scene.js?v=balanced3'
  import {destinations,stations,floorAt} from './world.js'
 -import {setupXR} from './vr.js'
-+import {setupXR} from './vr.js?v=cinematic2'
++import {setupXR} from './vr.js?v=balanced3'
  const $=id=>document.getElementById(id),{PI,abs,sin,cos,max,min,hypot}=Math
  const icons={
   sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5M18.5 18.5 20 20M4 20l1.5-1.5M18.5 5.5 20 4',
@@ -401,10 +437,10 @@
  }
  function toast(s){$('toast').textContent=s;$('toast').style.opacity=1;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').style.opacity=0,2100)}
 +function refreshLighting(){
-+ const b=$('lightingCompare');const label=state.cinematic?'Enhanced':'Previous';
++ const b=$('lightingCompare');const label=state.cinematic?'Balanced':'Previous';
 + if(b.textContent!=='Lighting: '+label){b.textContent='Lighting: '+label;b.setAttribute('aria-pressed',String(state.cinematic))}
 +}
-+function toggleLighting(){state.cinematic=!state.cinematic;refreshLighting();toast('Lighting: '+(state.cinematic?'Enhanced':'Previous'))}
++function toggleLighting(){state.cinematic=!state.cinematic;refreshLighting();toast('Lighting: '+(state.cinematic?'Balanced':'Previous'))}
 +$('lightingCompare').onclick=toggleLighting
  function reset(){keys={};stick=[0,0];look=stickId=null;$('stick').firstElementChild.style.transform=''}
  function show(title,content){reset();panel.classList.remove('timePanel');$('heading').textContent=title;$('content').innerHTML=content;if(!panel.open){try{panel.showModal()}catch{panel.setAttribute('open','')}}}
@@ -439,7 +475,7 @@
 @@ -1,5 +1,5 @@
  import * as T from './three.module.min.js'
 -import {rig,scene,state} from './scene.js'
-+import {rig,scene,state} from './scene.js?v=cinematic2'
++import {rig,scene,state} from './scene.js?v=balanced3'
  import {destinations} from './world.js'
  const V=T.Vector3,Q=T.Quaternion,{PI,abs,max,min}=Math
  const up=new V(0,1,0),forward=new V(0,0,-1)
@@ -448,7 +484,7 @@
   function paint(){
    let action=api.action()
 -  entries=[...destinations.map(([name],i)=>[name,()=>api.goto(i)]),['Turn left',()=>manual=PI/6],['Turn right',()=>manual=-PI/6],['Time & audio',()=>audioPage=true,true],['Flashlight',()=>state.torch=!state.torch],['Ambience',api.sound],['Exit VR',()=>session.end()],['Resume',()=>{}],[action||'Close menu',()=>action&&api.use()]]
-+  entries=[...destinations.map(([name],i)=>[name,()=>api.goto(i)]),['Turn left',()=>manual=PI/6],['Turn right',()=>manual=-PI/6],['Time & audio',()=>audioPage=true,true],['Flashlight',()=>state.torch=!state.torch],['Ambience',api.sound],['Exit VR',()=>session.end()],['Resume',()=>{}],[action||(state.cinematic?'Previous lighting':'Enhanced lighting'),()=>{if(action)api.use();else state.cinematic=!state.cinematic},!action]]
++  entries=[...destinations.map(([name],i)=>[name,()=>api.goto(i)]),['Turn left',()=>manual=PI/6],['Turn right',()=>manual=-PI/6],['Time & audio',()=>audioPage=true,true],['Flashlight',()=>state.torch=!state.torch],['Ambience',api.sound],['Exit VR',()=>session.end()],['Resume',()=>{}],[action||(state.cinematic?'Previous lighting':'Balanced lighting'),()=>{if(action)api.use();else state.cinematic=!state.cinematic},!action]]
    if(audioPage){
     let {day,player,formatTime}=api
     const shift=d=>()=>{day.cycle=0;day.step(d)}
@@ -459,7 +495,7 @@
  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
  <meta name="theme-color" content="#11232e"><title>Vesper Reach · Coastal ruins</title>
 -<link rel="stylesheet" href="style.css">
-+<link rel="stylesheet" href="style.css?v=cinematic2">
++<link rel="stylesheet" href="style.css?v=balanced3">
  </head>
  <body>
  <canvas id="view" aria-label="First-person view of Vesper Reach. Use WASD to walk and drag to look around."></canvas>
@@ -467,7 +503,7 @@
  <button id="full" aria-label="Fullscreen" title="Fullscreen" data-i="full"></button>
  <button id="vr" data-i="vr">Enter VR</button></nav>
  </header>
-+<button id="lightingCompare" aria-pressed="true" title="Compare with previous lighting (G)">Lighting: Enhanced</button>
++<button id="lightingCompare" aria-pressed="true" title="Compare with previous lighting (G)">Lighting: Balanced</button>
  <div id="compass"><canvas id="dial" width="540" height="78"></canvas></div>
  <div id="dot"></div>
  <button id="travel" data-i="map">Travel <kbd>M</kbd></button>
@@ -476,7 +512,7 @@
  <dialog id="panel"><button id="close" aria-label="Close" data-i="close"></button><h2 id="heading"></h2><div id="content"></div></dialog>
  <div id="loading">Vesper Reach</div>
 -<script type="module" src="main.js"></script>
-+<script type="module" src="main.js?v=cinematic2"></script>
++<script type="module" src="main.js?v=balanced3"></script>
  </body></html>
 --- a/dist/style.css
 +++ b/dist/style.css
