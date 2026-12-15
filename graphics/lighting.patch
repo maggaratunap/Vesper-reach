@@ -1,7 +1,7 @@
 --- a/dist/scene.js
 +++ b/dist/scene.js
 @@ -1,3 +1,4 @@
-+import {atmosphereGLSL,giGLSL,exposureFor,gradeRGB,fogAmount,probeFactor,enhanceLighting,cloudOpticsGLSL,cloudTransmission} from './atmosphere.js?v=sun6'
++import {atmosphereGLSL,giGLSL,exposureFor,gradeRGB,fogAmount,probeFactor,enhanceLighting,cloudOpticsGLSL,cloudTransmission} from './atmosphere.js?v=ridge7'
  import {terraceInlay} from './terrace-inlay.js'
  import {turbineShadow} from './turbine-shadow.js'
  import {sway} from './flowers.js'
@@ -10,7 +10,7 @@
  import * as W from './world.js'
  import {loadAssets,turbineHub} from './assets.js'
 -import {assetMaterial} from './asset-material.js'
-+import {assetMaterial} from './asset-material.js?v=sun6'
++import {assetMaterial} from './asset-material.js?v=ridge7'
  const {sin,cos,max,min,abs,sqrt,PI}=Math
  export const scene=new T.Scene(),rig=new T.Group(),cam=new T.PerspectiveCamera(65,1,.047,290)
  scene.add(rig);rig.add(cam)
@@ -44,12 +44,33 @@
  const tint=uniforms.tint.value
  const canvasData=async src=>{
   let img=new Image();img.src=src;await img.decode()
-@@ -50,13 +60,16 @@
+@@ -34,6 +44,20 @@
+ }
+ const [[skyTex,sky],[noiseTex,noise]]=await Promise.all([canvasData('weather.png'),canvasData('rock.png')])
+ uniforms.air.value=skyTex;uniforms.rock.value=noiseTex
++// One cloud transmission value per frame is shared by the ridges and their reflections.
++uniforms.ridgeClear={value:1}
++function weatherDensity(u,v){
++ const x=u*4096-.5,y=(1-v)*960-.5,ix=Math.floor(x),iy=Math.floor(y)
++ const fx=x-ix,fy=y-iy
++ const at=(i,j)=>sky[4*((j%960+960)%960*4096+(i&4095))]
++ return ((1-fy)*((1-fx)*at(ix,iy)+fx*at(ix+1,iy))+fy*((1-fx)*at(ix,iy+1)+fx*at(ix+1,iy+1)))/255
++}
++function ridgeClearance(light,time){
++ const [x,y,z]=light.dir,h=Math.max(y,0),dx=x/(.48+h),dz=z/(.48+h)
++ const lower=weatherDensity(.46+.095*dx+time*.00115,.51+.225*dz)
++ const upper=weatherDensity(.17+(.8*dx+.6*dz)*.14+time*.00043,.51+(.8*dz-.6*dx)*.22)
++ return cloudTransmission(lower,lower,upper*.30)[1]
++}
+ // The same lit vertices are used by both renderers.
+ let light=lighting(day.minutes)
+ const fields=['zenith','haze','cloud','rim','beam','dir']
+@@ -50,13 +74,16 @@
   void main(){vec4 p=modelMatrix*vec4(position,1.);wp=p.xyz;type=kind;col=pigment/255.;st=uv;lampPower=warmth;
   gl_Position=projectionMatrix*viewMatrix*p;}`,
   fragmentShader:`varying vec3 col; varying vec3 wp; varying float type; varying vec2 st;varying vec2 lampPower;
 - uniform sampler2D depthMap,rock,carving;uniform vec2 lit;uniform vec3 tint,haze,dir,beam;uniform float night,lamp,lamps,warm,shadowStrength,glowPower;
-+ uniform sampler2D depthMap,rock,carving;uniform vec2 lit;uniform vec3 tint;uniform float lamp,lamps,shadowStrength;
++ uniform float ridgeClear;uniform sampler2D depthMap,rock,carving;uniform vec2 lit;uniform vec3 tint;uniform float lamp,lamps,shadowStrength;
 + ${atmosphereGLSL}
 + ${giGLSL}
   ${shadowGLSL}
@@ -63,7 +84,7 @@
   if(type<.5){
   vec3 m=mix(texture2D(rock,st).rgb,vec3(.55,.5,.43),smoothstep(14.,38.,d));
   c*=.47+m.r*.86+m.b*.13;
-@@ -73,21 +86,32 @@
+@@ -73,21 +100,39 @@
   shine=wet*top*top*(.08+.42*pow(lobe,21.)*glowPower)*(.28+m.r);
   c*=1.-.16*wet;
   if(abs(wp.x)<10.5&&wp.z>-12.){
@@ -98,13 +119,20 @@
 - vec3 mist=haze+vec3(.39,.106,-.037)*pow(facing,13.)*warm;
 - gl_FragColor=vec4(mix(c,mist,fog),1.);}`})
 + float fog=aerialFog(cameraPosition,wp);
-+ if(abs(type-4.)<.1)fog=cinematic>.5?max(fog,.62+.28*low):.56+.32*low;
 + vec3 mist=aerialColor(normalize(v));
++ if(abs(type-4.)<.1){
++  // Keep the waterline in mist, retaining terrain contrast at the crest.
++  fog=min(fog,.59+.29*low);
++  float ambient=mix(.91,.62,night);
++  float shelter=mix(.72,.42,night);
++  mist*=mix(shelter,ambient,ridgeClear)+.08*low;
++  c*=mix(.66,1.,ridgeClear);
++ }
 + gl_FragColor=vec4(filmic(mix(c,mist,fog)),1.);}`})
  // A soft angular profile shared by both eyes and the cached software sky.
  const fan=new Uint8Array(1024)
  for(let i=0;i<fan.length;i++){
-@@ -104,33 +128,66 @@
+@@ -104,33 +149,66 @@
  uniforms.shafts={value:shafts}
  const skyMaterial=new T.ShaderMaterial({side:T.BackSide,depthWrite:false,uniforms,
   vertexShader:`varying vec3 v; void main(){v=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);}`,
@@ -185,7 +213,7 @@
  const waterMaterial=new T.ShaderMaterial({uniforms,transparent:true,side:T.FrontSide,depthWrite:false,
   vertexShader:`varying vec3 wp;varying float slope;uniform float time;
   void main(){
-@@ -140,7 +197,8 @@
+@@ -140,7 +218,8 @@
   p.y+=fade*dot(sin(phase),vec2(.115,.052));
   slope=fade*dot(cos(phase),vec2(.102,.071));
   wp=p.xyz;gl_Position=projectionMatrix*viewMatrix*p;}`,
@@ -195,7 +223,7 @@
   void main(){
   vec3 v=normalize(wp-cameraPosition);vec2 uv=wp.xz*vec2(.036,.14);
   float w=texture2D(rock,uv+time*vec2(.009,.012)).r+texture2D(rock,uv*1.7-time*vec2(.016,.009)).r-1.1;
-@@ -158,9 +216,16 @@
+@@ -158,9 +237,16 @@
   float wash=shallows*(crest*.74+.18*(1.-smoothstep(.1,1.3,distanceToShore)));
   float foam=wash*smoothstep(-.44,.24,w+.15);
   col=mix(col,mix(haze,beam,.24),foam);
@@ -215,7 +243,7 @@
  
  const objects=[]
  function model(g,x=0,y=0,z=0){
-@@ -172,9 +237,7 @@
+@@ -172,9 +258,7 @@
    let n=B.sub(A).cross(C.sub(A)).normalize(),t=k[i/3]
    let top=abs(n.y)>.56,side=abs(n.x)>.64
    let direct=max(0,n.y*.54-n.z*.78-n.x*.31)
@@ -226,7 +254,7 @@
    for(let j=i;j<i+9;j+=3){
     let x=v[j],y=v[j+1],z=v[j+2]
     let s=f
-@@ -331,21 +394,22 @@
+@@ -331,21 +415,22 @@
    let water=new T.Mesh(grid,waterMaterial);water.position.z=11;water.rotation.x=-PI/2;water.renderOrder=-1;scene.add(water)
   }else soft=new Software()
   window.addEventListener('resize',resize);resize()
@@ -253,7 +281,15 @@
    }
    update(dt,frame)
    for(const bed of W.beds)sway(bed,clock,state.breeze)
-@@ -441,6 +505,19 @@
+@@ -360,6 +445,7 @@
+   markers.forEach((m,i)=>{m.position.y=W.stations[i].y+.23+sin(clock*1.7)*.068;m.rotation.y=clock})
+   lights.forEach((o,i)=>{o.visible=i>2?state.house:state.lights;o.material.opacity=light.lamps;o.scale.setScalar(1.1+light.lamps*.86)})
+   uniforms.lit.value.set(+state.lights,+state.house);uniforms.lamp.value=state.torch?1.48:0;uniforms.time.value=clock
++  uniforms.ridgeClear.value=ridgeClearance(light,soft?Math.floor(clock/2)*2:clock)
+   if(gl){for(const [o,m] of reflected){o.updateMatrixWorld();m.matrix.copy(o.matrixWorld).premultiply(mirror);m.matrixWorldNeedsUpdate=true}gl.render(scene,cam)}else soft.render()
+  }
+  const frameLoop=t=>frame(t,null)
+@@ -441,6 +527,19 @@
   for(let k in p)p[k]=a[k]+t*(b[k]-a[k])
   return p
  }
@@ -273,7 +309,7 @@
  function draw(o,view){
   if(o.geometry.boundingSphere){sphere.copy(o.geometry.boundingSphere).applyMatrix4(o.matrixWorld);if(!frustum.intersectsSphere(sphere))return}
   let e=new T.Matrix4().multiplyMatrices(view,o.matrixWorld).elements
-@@ -469,8 +546,10 @@
+@@ -469,8 +568,10 @@
      let Y=v[l+1],wy=matrix[1]*v[l]+matrix[5]*Y+matrix[9]*v[l+2]+matrix[13]
      let nx=(matrix[0]*nrm[l]+matrix[4]*nrm[l+1]+matrix[8]*nrm[l+2])/scale,ny=(matrix[1]*nrm[l]+matrix[5]*nrm[l+1]+matrix[9]*nrm[l+2])/scale,nz=(matrix[2]*nrm[l]+matrix[6]*nrm[l+1]+matrix[10]*nrm[l+2])/scale
      let f=.67+.39*max(0,nx*sx+ny*sy+nz*sz)*light.glow+.14*max(0,ny)
@@ -286,14 +322,14 @@
      if(o.userData.shadowIndex!==undefined){
       const x=matrix[0]*v[l]+matrix[4]*Y+matrix[8]*v[l+2]+matrix[12]
       const z=matrix[2]*v[l]+matrix[6]*Y+matrix[10]*v[l+2]+matrix[14]
-@@ -485,14 +564,16 @@
+@@ -485,14 +586,25 @@
      continue
     }
     let low=max(0,1-abs(v[l+1])*.1)
 -   let m=type===4?.56+.32*low:1-Math.exp(-max(0,dist-3)*(.012+low*(.007+.012*light.night)))
 -   let heat=max(0,1-abs(v[l]/dist-sx)*.95)*min(1,max(0,-v[l+2]/dist))*light.warm
 +   let m=fogAmount(dist,cam.matrixWorld.elements[13],v[l+1],light.night,state.cinematic)
-+   if(type===4)m=state.cinematic?max(m,.62+.28*low):.56+.32*low
++   if(type===4)m=min(m,.59+.29*low)
 +   let heat=max(0,1-abs(v[l]/dist-sx)*.95)*min(1,max(0,-v[l+2]/dist))*light.warm*(state.cinematic?.38:1)
     let L=state.torch?1.48/(1+.18*dist*dist):0
     let lamp=light.lamps*((state.lights?lit[l*2/3]:0)+(state.house?lit[l*2/3+1]:0))
@@ -305,10 +341,19 @@
 +   p.r=(c[l]*(lum||tx*gi[0]+L)+lamp*255)*(1-m)+(hr+.39*heat)*255*m
 +   p.g=(c[l+1]*(lum||ty*gi[1]+L*.76)+lamp*130)*(1-m)+(hg+.106*heat)*255*m
 +   p.b=(c[l+2]*(lum||tz*gi[2]+L*.47)+lamp*49)*(1-m)+(hb-.037*heat)*255*m
++   if(type===4){
++    const clear=uniforms.ridgeClear.value,night=light.night
++    const shelter=.72-.30*night,ambient=.91-.29*night
++    const veil=(shelter+(ambient-shelter)*clear+.08*low)*255*m
++    const terrain=(.66+.34*clear)*(1-m)
++    p.r=c[l]*tx*terrain+(hr+.39*heat)*veil
++    p.g=c[l+1]*ty*terrain+(hg+.106*heat)*veil
++    p.b=c[l+2]*tz*terrain+(hb-.037*heat)*veil
++   }
     p.h=plane;p.f=0;p.ay=0
     p.u=uv[l*2/3]*512;p.v=uv[l*2/3+1]*512
     if(p.z>=.055)count++
-@@ -531,8 +612,10 @@
+@@ -531,8 +643,10 @@
    rig.updateMatrixWorld();cam.updateMatrixWorld()
    const e=cam.matrixWorld.elements,view=cam.matrixWorldInverse
    frustum.setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(cam.projectionMatrix,view))
@@ -320,7 +365,7 @@
    if(key!==this.last){
     spec=new Float32Array(width)
     sr=255*(.45*hr+.55*br);sg=255*(.45*hg+.55*bg);sb=255*(.45*hb+.55*bb)
-@@ -551,23 +634,42 @@
+@@ -551,23 +665,42 @@
      let dy=(cy-y)/fx
      for(let x=0;x<width;x++){
       let dx=(x-cx)/fx,q=1/sqrt(1+dx*dx+dy*dy),vx=e[0]*dx+e[4]*dy-e[8],vy=e[1]*dx+e[5]*dy-e[9],vz=e[2]*dx+e[6]*dy-e[10]
@@ -373,7 +418,7 @@
       this.bg[i+3]=255
      }
     }
-@@ -611,6 +713,10 @@
+@@ -611,6 +744,10 @@
      px[i]=255*(hr*.92*(1-depth)+tx*(.12*depth+w*.22)+br*shine)*L+px[q]*reflection
      px[i+1]=255*(hg*.92*(1-depth)+ty*(.265*depth+w*.22)+bg*shine)*L+px[q+1]*reflection
      px[i+2]=255*(hb*.92*(1-depth)+tz*(.31*depth+w*.22)+bb*shine)*L+px[q+2]*reflection
@@ -384,7 +429,7 @@
      if(foam>0){
       px[i]+=foam*(255*(hr*.76+br*.24)-px[i])
       px[i+1]+=foam*(255*(hg*.76+bg*.24)-px[i+1])
-@@ -618,6 +724,11 @@
+@@ -618,6 +755,11 @@
      }
     }
    }
@@ -399,7 +444,7 @@
 --- a/dist/asset-material.js
 +++ b/dist/asset-material.js
 @@ -1,3 +1,4 @@
-+import {atmosphereGLSL,giGLSL} from './atmosphere.js?v=sun6'
++import {atmosphereGLSL,giGLSL} from './atmosphere.js?v=ridge7'
  import {shadowGLSL} from './shadow.js'
  import * as T from './three.module.min.js'
  export function assetMaterial(asset,uniforms,group=0){
@@ -470,10 +515,10 @@
  import {player,audioPanel} from './player.js'
  import * as T from './three.module.min.js'
 -import {rig,cam,canvas,scene,start,resize,state} from './scene.js'
-+import {rig,cam,canvas,scene,start,resize,state} from './scene.js?v=sun6'
++import {rig,cam,canvas,scene,start,resize,state} from './scene.js?v=ridge7'
  import {destinations,stations,floorAt} from './world.js'
 -import {setupXR} from './vr.js'
-+import {setupXR} from './vr.js?v=sun6'
++import {setupXR} from './vr.js?v=ridge7'
  const $=id=>document.getElementById(id),{PI,abs,sin,cos,max,min,hypot}=Math
  const icons={
   sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5M18.5 18.5 20 20M4 20l1.5-1.5M18.5 5.5 20 4',
@@ -520,7 +565,7 @@
 @@ -1,5 +1,5 @@
  import * as T from './three.module.min.js'
 -import {rig,scene,state} from './scene.js'
-+import {rig,scene,state} from './scene.js?v=sun6'
++import {rig,scene,state} from './scene.js?v=ridge7'
  import {destinations} from './world.js'
  const V=T.Vector3,Q=T.Quaternion,{PI,abs,max,min}=Math
  const up=new V(0,1,0),forward=new V(0,0,-1)
@@ -540,7 +585,7 @@
  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
  <meta name="theme-color" content="#11232e"><title>Vesper Reach · Coastal ruins</title>
 -<link rel="stylesheet" href="style.css">
-+<link rel="stylesheet" href="style.css?v=sun6">
++<link rel="stylesheet" href="style.css?v=ridge7">
  </head>
  <body>
  <canvas id="view" aria-label="First-person view of Vesper Reach. Use WASD to walk and drag to look around."></canvas>
@@ -557,7 +602,7 @@
  <dialog id="panel"><button id="close" aria-label="Close" data-i="close"></button><h2 id="heading"></h2><div id="content"></div></dialog>
  <div id="loading">Vesper Reach</div>
 -<script type="module" src="main.js"></script>
-+<script type="module" src="main.js?v=sun6"></script>
++<script type="module" src="main.js?v=ridge7"></script>
  </body></html>
 --- a/dist/style.css
 +++ b/dist/style.css
