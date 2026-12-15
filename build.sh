@@ -1263,3 +1263,70 @@ index 0000000..1f77509
 + return canvas
 +}
 VESPER_CARVING
+
+# Offshore settlement meshes.
+cp package/{station,platform,factory}.glb dist/assets/
+git apply <<'VESPER_RUINS'
+diff --git a/dist/assets.js b/dist/assets.js
+index f81e84f..6e24073 100644
+--- a/dist/assets.js
++++ b/dist/assets.js
+@@ -1,5 +1,5 @@
+ import * as T from './three.module.min.js'
+-export const assetNames=['arch','pump','turbine','lantern','bench','rubble','column','tree','stairs']
++export const assetNames=['arch','pump','turbine','lantern','bench','rubble','column','tree','stairs','factory','platform','station']
+ async function decodeImage(buffer,doc,img){
+  const v=doc.bufferViews[img.bufferView],blob=new Blob([buffer.slice(v.byteOffset||0,(v.byteOffset||0)+v.byteLength)],{type:img.mimeType})
+  const url=URL.createObjectURL(blob),image=new Image()
+diff --git a/dist/scene.js b/dist/scene.js
+index ada2c29..01d6eb5 100644
+--- a/dist/scene.js
++++ b/dist/scene.js
+@@ -311,12 +311,16 @@ export function start(update){
+    }
+    m.matrixAutoUpdate=false;m.frustumCulled=false;scene.add(m);reflected.push([o,m])
+   }
+-  // Reuse the six tidal meshes. Clip their submerged bases in the mirror.
+-  const mirrorStone=materials.column0.clone()
+-  mirrorStone.uniforms=materials.column0.uniforms
+-  mirrorStone.defines={TIDAL_MIRROR:1}
+-  for(const o of objects)if(o.userData.asset==='column'&&o.position.y<0){
+-   const m=new T.Mesh(o.geometry,mirrorStone)
++  // Reuse static geometry and clip reflections at the water surface.
++  const mirrorMaterials=new Map()
++  for(const o of objects){
++   if(o.position.y>=0||!['column','factory','platform','station'].includes(o.userData.asset))continue
++   let material=mirrorMaterials.get(o.material)
++   if(!material){
++    material=o.material.clone();material.uniforms=o.material.uniforms
++    material.defines={TIDAL_MIRROR:1};mirrorMaterials.set(o.material,material)
++   }
++   const m=new T.Mesh(o.geometry,material)
+    o.updateMatrixWorld();m.matrixAutoUpdate=false;m.matrix.copy(o.matrixWorld).premultiply(mirror)
+    scene.add(m)
+   }
+diff --git a/dist/world.js b/dist/world.js
+index b2bee62..21c165c 100644
+--- a/dist/world.js
++++ b/dist/world.js
+@@ -329,13 +329,12 @@ for(let i=0;i<15;i++){
+   for(let j=0;j<5;j++)box(x+(X-x)*j/5+1.85*s,h+.84,z-j*1.7,.12,1.22,.12,iron)
+  }
+ }
+-for(let [x,z,h] of [[-60,-64,26],[-46,-68,16],[-76,-65,19],[-86,-57,13],[65,-24,24],[79,-9,18]]){
+- for(let i=-1;i<=1;i++)for(let j of [-1,1])cyl(x+i*5,-1,z+j*5,.74,.71,9,iron,6)
+- box(x,9,z,13,4,14,wall[3]);cyl(x,10,z,5.9,5.9,h-10,wall[1])
+- for(let a=10;a<h;a+=3)cyl(x,a,z,6.12,6.12,.45,iron)
+- cyl(x,h,z,6,.3,3,iron)
+- for(let i=0;i<3;i++)cyl(x-4+i*3,h-3,z-4,.53,.38,rnd(5,14),iron,6)
+-}
++// The long factory sits broadside; the open platform breaks the far skyline.
++asset('factory',-58,-.48,-64,33,-.22)
++asset('platform',-89,-.56,-83,31,.31)
++asset('station',64,-.45,-25,23,1.05)
++// Keep the existing turbine phases and background layout.
++for(let i=0;i<18;i++)r()
+ for(let [x,z,h,a] of [[12,-41,20,-.46],[2,-61,16,.23],[-31,-70,14,.42],[41,-75,29,-.72],[-31,-31,16,.51],[-52,14,24,.25],[46,31,25,-1.2],[-22,83,23,3.5]]){
+  rotors.push({x,y:-.45,z,a,t:r()*tau,scale:(h+.45)/.67})
+ }
+VESPER_RUINS
