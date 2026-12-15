@@ -46,6 +46,15 @@ vec3 filmic(vec3 color){
  return mix(c,vec3(grey),.035+.065*smoothstep(.78,1.,peak));
 }
 `
+// Optical transmission of the existing two cloud layers. The first component
+// masks the sun/moon disc and stars, the second passes soft scattered halo.
+export const cloudOpticsGLSL=`
+vec2 cloudTransmission(float density,float cover,float cirrus){
+ float clear=(1.-clamp(cover,0.,1.))*(1.-clamp(cirrus,0.,1.));
+ float dense=smoothstep(.28,.76,density)*smoothstep(.10,.48,cover);
+ return clear*vec2(1.-dense,1.-.85*dense);
+}
+`
 export const giGLSL=`
 uniform highp sampler3D giProbes;
 vec4 indirectProbe(vec3 world,vec3 normal){
@@ -72,6 +81,11 @@ vec3 indirectFactor(vec3 world,vec3 normal){
 const clamp=x=>Math.max(0,Math.min(1,x));
 const smooth=(a,b,x)=>{let t=clamp((x-a)/(b-a));return t*t*(3-2*t)};
 const mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
+export function cloudTransmission(density,cover,cirrus){
+ const clear=(1-clamp(cover))*(1-clamp(cirrus));
+ const dense=smooth(.28,.76,density)*smooth(.10,.48,cover);
+ return [clear*(1-dense),clear*(1-.85*dense)];
+}
 // Balanced coastal palette: restrained warmth and a shared neutral distance haze.
 export function enhanceLighting(l){
  const target=(day,golden,dark)=>mix(mix(day,golden,l.warm),dark,l.night);
