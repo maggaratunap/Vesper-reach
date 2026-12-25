@@ -1,7 +1,7 @@
 --- a/dist/scene.js
 +++ b/dist/scene.js
 @@ -1,17 +1,18 @@
-+import {atmosphereGLSL,giGLSL,exposureFor,gradeRGB,fogAmount,probeFactor,enhanceLighting,cloudOpticsGLSL,cloudTransmission} from './atmosphere.js?v=coast8'
++import {atmosphereGLSL,giGLSL,exposureFor,gradeRGB,fogAmount,probeFactor,enhanceLighting,cloudOpticsGLSL,cloudTransmission} from './atmosphere.js?v=coast8b'
  import {terraceInlay} from './terrace-inlay.js'
  import {turbineShadow} from './turbine-shadow.js'
  import {sway} from './flowers.js'
@@ -10,19 +10,20 @@
  import * as W from './world.js'
 -import {loadAssets,turbineHub} from './assets.js'
 -import {assetMaterial} from './asset-material.js'
-+import {loadAssets,turbineHub} from './assets.js?v=coast8'
-+import {assetMaterial} from './asset-material.js?v=coast8'
++import {loadAssets,turbineHub} from './assets.js?v=coast8b'
++import {assetMaterial} from './asset-material.js?v=coast8b'
  const {sin,cos,max,min,abs,sqrt,PI}=Math
  export const scene=new T.Scene(),rig=new T.Group(),cam=new T.PerspectiveCamera(65,1,.047,290)
  scene.add(rig);rig.add(cam)
  let gl,soft,clock=0
- export const canvas=document.querySelector('#view')
+-export const canvas=document.querySelector('#view')
 -export const state={breeze:globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches?0:1,wind:true,lights:true,house:true,torch:false,quality:1}
++export let canvas=document.querySelector('#view')
 +export const state={breeze:globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches?0:1,wind:true,lights:true,house:true,torch:false,quality:1,cinematic:true}
  import {bracket,shadowGLSL} from './shadow.js'
  async function readBake(){
   const res=await fetch('./shadows.bin')
-@@ -20,11 +21,21 @@
+@@ -20,11 +21,20 @@
   if(raw.byteLength!==4096*4096)throw Error('Invalid shadow atlas')
   return new Uint8Array(raw)
  }
@@ -33,8 +34,7 @@
 + if(data.length!==45*24*97*4)throw Error('Invalid indirect light bake')
 + return data
 +}
-+const context=canvas.getContext('webgl2',{antialias:true,alpha:false,xrCompatible:true})
-+const [assets,shade,giData]=await Promise.all([loadAssets(Boolean(context)),readBake(),readGI()])
++const [assets,shade,giData]=await Promise.all([loadAssets(true),readBake(),readGI()])
 +const giProbes=new T.Data3DTexture(giData,45,24,97)
 +giProbes.format=T.RGBAFormat;giProbes.type=T.UnsignedByteType
 +giProbes.minFilter=giProbes.magFilter=T.LinearFilter;giProbes.unpackAlignment=1;giProbes.needsUpdate=true
@@ -46,7 +46,7 @@
  const tint=uniforms.tint.value
  const canvasData=async src=>{
   let img=new Image();img.src=src;await img.decode()
-@@ -34,6 +45,20 @@
+@@ -34,6 +44,20 @@
  }
  const [[skyTex,sky],[noiseTex,noise]]=await Promise.all([canvasData('weather.png'),canvasData('rock.png')])
  uniforms.air.value=skyTex;uniforms.rock.value=noiseTex
@@ -67,7 +67,7 @@
  // The same lit vertices are used by both renderers.
  let light=lighting(day.minutes)
  const fields=['zenith','haze','cloud','rim','beam','dir']
-@@ -50,44 +75,71 @@
+@@ -50,44 +74,71 @@
   void main(){vec4 p=modelMatrix*vec4(position,1.);wp=p.xyz;type=kind;col=pigment/255.;st=uv;lampPower=warmth;
   gl_Position=projectionMatrix*viewMatrix*p;}`,
   fragmentShader:`varying vec3 col; varying vec3 wp; varying float type; varying vec2 st;varying vec2 lampPower;
@@ -153,7 +153,7 @@
  // A soft angular profile shared by both eyes and the cached software sky.
  const fan=new Uint8Array(1024)
  for(let i=0;i<fan.length;i++){
-@@ -103,52 +155,98 @@
+@@ -103,52 +154,98 @@
  shafts.needsUpdate=true
  uniforms.shafts={value:shafts}
  const skyMaterial=new T.ShaderMaterial({side:T.BackSide,depthWrite:false,uniforms,
@@ -276,7 +276,7 @@
   // Incoming swell folds around the projecting platform and leaves a mottled wash.
   vec2 shore=max(abs(wp.xz-vec2(0.,-10.))-vec2(4.5,2.),0.);
   float distanceToShore=length(shore);
-@@ -158,9 +256,15 @@
+@@ -158,9 +255,15 @@
   float wash=shallows*(crest*.74+.18*(1.-smoothstep(.1,1.3,distanceToShore)));
   float foam=wash*smoothstep(-.44,.24,w+.15);
   col=mix(col,mix(haze,beam,.24),foam);
@@ -295,7 +295,7 @@
  
  const objects=[]
  function model(g,x=0,y=0,z=0){
-@@ -172,9 +276,7 @@
+@@ -172,9 +275,7 @@
    let n=B.sub(A).cross(C.sub(A)).normalize(),t=k[i/3]
    let top=abs(n.y)>.56,side=abs(n.x)>.64
    let direct=max(0,n.y*.54-n.z*.78-n.x*.31)
@@ -306,20 +306,22 @@
    for(let j=i;j<i+9;j+=3){
     let x=v[j],y=v[j+1],z=v[j+2]
     let s=f
-@@ -297,11 +399,10 @@
+@@ -297,11 +398,10 @@
   scene.add(new T.Points(geometry,material))
  }
  export function start(update){
 - const context=canvas.getContext('webgl2',{antialias:true,alpha:false,xrCompatible:true})
-  if(context){
-   gl=new T.WebGLRenderer({canvas,context,antialias:true});gl.xr.enabled=true;gl.xr.setFramebufferScaleFactor(.9)
+- if(context){
+-  gl=new T.WebGLRenderer({canvas,context,antialias:true});gl.xr.enabled=true;gl.xr.setFramebufferScaleFactor(.9)
++ if(gl){
++  gl.xr.enabled=true;gl.xr.setFramebufferScaleFactor(.9)
    meadowAir()
 -  const skyMesh=new T.Mesh(new T.SphereGeometry(238,36,18),skyMaterial);skyMesh.frustumCulled=false;skyMesh.renderOrder=-4;scene.add(skyMesh)
 +  const skyMesh=new T.Mesh(new T.SphereGeometry(238,36,18),skyMaterial);skyMesh.frustumCulled=false;skyMesh.renderOrder=1000;scene.add(skyMesh)
    for(let o of [objects[1],objects[2],...W.rotors.flatMap(a=>[a.base,a.mesh])]){
     let m=o.clone()
     if(o.userData.asset==='turbine'){
-@@ -331,21 +432,22 @@
+@@ -331,21 +431,22 @@
    let water=new T.Mesh(grid,waterMaterial);water.position.z=11;water.rotation.x=-PI/2;water.renderOrder=-1;scene.add(water)
   }else soft=new Software()
   window.addEventListener('resize',resize);resize()
@@ -346,7 +348,7 @@
    }
    update(dt,frame)
    for(const bed of W.beds)sway(bed,clock,state.breeze)
-@@ -360,6 +462,7 @@
+@@ -360,6 +461,7 @@
    markers.forEach((m,i)=>{m.position.y=W.stations[i].y+.23+sin(clock*1.7)*.068;m.rotation.y=clock})
    lights.forEach((o,i)=>{o.visible=i>2?state.house:state.lights;o.material.opacity=light.lamps;o.scale.setScalar(1.1+light.lamps*.86)})
    uniforms.lit.value.set(+state.lights,+state.house);uniforms.lamp.value=state.torch?1.48:0;uniforms.time.value=clock
@@ -354,7 +356,7 @@
    if(gl){for(const [o,m] of reflected){o.updateMatrixWorld();m.matrix.copy(o.matrixWorld).premultiply(mirror);m.matrixWorldNeedsUpdate=true}gl.render(scene,cam)}else soft.render()
   }
   const frameLoop=t=>frame(t,null)
-@@ -441,6 +544,19 @@
+@@ -441,6 +543,19 @@
   for(let k in p)p[k]=a[k]+t*(b[k]-a[k])
   return p
  }
@@ -374,7 +376,7 @@
  function draw(o,view){
   if(o.geometry.boundingSphere){sphere.copy(o.geometry.boundingSphere).applyMatrix4(o.matrixWorld);if(!frustum.intersectsSphere(sphere))return}
   let e=new T.Matrix4().multiplyMatrices(view,o.matrixWorld).elements
-@@ -469,8 +585,10 @@
+@@ -469,8 +584,10 @@
      let Y=v[l+1],wy=matrix[1]*v[l]+matrix[5]*Y+matrix[9]*v[l+2]+matrix[13]
      let nx=(matrix[0]*nrm[l]+matrix[4]*nrm[l+1]+matrix[8]*nrm[l+2])/scale,ny=(matrix[1]*nrm[l]+matrix[5]*nrm[l+1]+matrix[9]*nrm[l+2])/scale,nz=(matrix[2]*nrm[l]+matrix[6]*nrm[l+1]+matrix[10]*nrm[l+2])/scale
      let f=.67+.39*max(0,nx*sx+ny*sy+nz*sz)*light.glow+.14*max(0,ny)
@@ -387,7 +389,7 @@
      if(o.userData.shadowIndex!==undefined){
       const x=matrix[0]*v[l]+matrix[4]*Y+matrix[8]*v[l+2]+matrix[12]
       const z=matrix[2]*v[l]+matrix[6]*Y+matrix[10]*v[l+2]+matrix[14]
-@@ -485,14 +603,25 @@
+@@ -485,14 +602,25 @@
      continue
     }
     let low=max(0,1-abs(v[l+1])*.1)
@@ -418,7 +420,7 @@
     p.h=plane;p.f=0;p.ay=0
     p.u=uv[l*2/3]*512;p.v=uv[l*2/3+1]*512
     if(p.z>=.055)count++
-@@ -531,8 +660,10 @@
+@@ -531,8 +659,10 @@
    rig.updateMatrixWorld();cam.updateMatrixWorld()
    const e=cam.matrixWorld.elements,view=cam.matrixWorldInverse
    frustum.setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(cam.projectionMatrix,view))
@@ -430,7 +432,7 @@
    if(key!==this.last){
     spec=new Float32Array(width)
     sr=255*(.45*hr+.55*br);sg=255*(.45*hg+.55*bg);sb=255*(.45*hb+.55*bb)
-@@ -551,23 +682,42 @@
+@@ -551,23 +681,42 @@
      let dy=(cy-y)/fx
      for(let x=0;x<width;x++){
       let dx=(x-cx)/fx,q=1/sqrt(1+dx*dx+dy*dy),vx=e[0]*dx+e[4]*dy-e[8],vy=e[1]*dx+e[5]*dy-e[9],vz=e[2]*dx+e[6]*dy-e[10]
@@ -483,7 +485,7 @@
       this.bg[i+3]=255
      }
     }
-@@ -595,7 +745,7 @@
+@@ -595,7 +744,7 @@
      let a=noise[(((Z+t)&511)*512+((X+t)&511))*4],b=noise[(((Z*1.76-t)&511)*512+((X*2.2-t*.65)&511))*4]
      let w=(a+b-294)*.004,s=(vx*sunX+vz*sunZ)/sqrt(vx*vx+vz*vz),p=1/(1+44*(1-s))
      w+=fade*(.135*swell[(x*ax+az)&1023]+.094*swell[(x*bx+bz)&1023])
@@ -492,7 +494,7 @@
      let ry=(horizon*2-y+w*spread)|0,rx=x+Math.floor(w*17),i=j*4
      let q=(rx+ry*width)*4
      if(ry<0||ry>=y||rx<0||rx>=width)reflection=0,q=0
-@@ -611,6 +761,10 @@
+@@ -611,6 +760,10 @@
      px[i]=255*(hr*.92*(1-depth)+tx*(.12*depth+w*.22)+br*shine)*L+px[q]*reflection
      px[i+1]=255*(hg*.92*(1-depth)+ty*(.265*depth+w*.22)+bg*shine)*L+px[q+1]*reflection
      px[i+2]=255*(hb*.92*(1-depth)+tz*(.31*depth+w*.22)+bb*shine)*L+px[q+2]*reflection
@@ -503,7 +505,7 @@
      if(foam>0){
       px[i]+=foam*(255*(hr*.76+br*.24)-px[i])
       px[i+1]+=foam*(255*(hg*.76+bg*.24)-px[i+1])
-@@ -618,6 +772,11 @@
+@@ -618,6 +771,11 @@
      }
     }
    }
@@ -515,6 +517,32 @@
    let ctx=this.ctx;ctx.putImageData(this.img,0,0)
    function halo(o,gem=false){
     if(!o.visible)return
+@@ -637,3 +795,25 @@
+   lights.forEach(l=>halo(l));markers.forEach(l=>halo(l,true))
+  }
+ }
++
++// Acquire the drawing context after asset decoding, before main binds pointer input.
++const context=canvas.getContext('webgl2',{antialias:true,alpha:false,xrCompatible:true})
++if(context){
++ try{
++  if(context.getContextAttributes())gl=new T.WebGLRenderer({canvas,context,antialias:true})
++ }catch(error){console.warn('Using the software renderer after WebGL initialization failed.',error)}
++ if(!gl){
++  const replacement=canvas.cloneNode(false)
++  canvas.replaceWith(replacement)
++  canvas=replacement
++ }
++}
++if(!gl){
++ const expanded=new Map()
++ for(const object of objects){
++  const geometry=object.geometry
++  if(!geometry.index)continue
++  if(!expanded.has(geometry))expanded.set(geometry,geometry.toNonIndexed())
++  object.geometry=expanded.get(geometry)
++ }
++}
 --- a/dist/assets.js
 +++ b/dist/assets.js
 @@ -8,7 +8,7 @@
@@ -572,7 +600,7 @@
 --- a/dist/asset-material.js
 +++ b/dist/asset-material.js
 @@ -1,3 +1,4 @@
-+import {atmosphereGLSL,giGLSL} from './atmosphere.js?v=coast8'
++import {atmosphereGLSL,giGLSL} from './atmosphere.js?v=coast8b'
  import {shadowGLSL} from './shadow.js'
  import * as T from './three.module.min.js'
  export function assetMaterial(asset,uniforms,group=0){
@@ -660,10 +688,10 @@
  import {player,audioPanel} from './player.js'
  import * as T from './three.module.min.js'
 -import {rig,cam,canvas,scene,start,resize,state} from './scene.js'
-+import {rig,cam,canvas,scene,start,resize,state} from './scene.js?v=coast8'
++import {rig,cam,canvas,scene,start,resize,state} from './scene.js?v=coast8b'
  import {destinations,stations,floorAt} from './world.js'
 -import {setupXR} from './vr.js'
-+import {setupXR} from './vr.js?v=coast8'
++import {setupXR} from './vr.js?v=coast8b'
  const $=id=>document.getElementById(id),{PI,abs,sin,cos,max,min,hypot}=Math
  const icons={
   sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5M18.5 18.5 20 20M4 20l1.5-1.5M18.5 5.5 20 4',
@@ -710,7 +738,7 @@
 @@ -1,5 +1,5 @@
  import * as T from './three.module.min.js'
 -import {rig,scene,state} from './scene.js'
-+import {rig,scene,state} from './scene.js?v=coast8'
++import {rig,scene,state} from './scene.js?v=coast8b'
  import {destinations} from './world.js'
  const V=T.Vector3,Q=T.Quaternion,{PI,abs,max,min}=Math
  const up=new V(0,1,0),forward=new V(0,0,-1)
@@ -730,7 +758,7 @@
  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
  <meta name="theme-color" content="#11232e"><title>Vesper Reach · Coastal ruins</title>
 -<link rel="stylesheet" href="style.css">
-+<link rel="stylesheet" href="style.css?v=coast8">
++<link rel="stylesheet" href="style.css?v=coast8b">
  </head>
  <body>
  <canvas id="view" aria-label="First-person view of Vesper Reach. Use WASD to walk and drag to look around."></canvas>
@@ -747,7 +775,7 @@
  <dialog id="panel"><button id="close" aria-label="Close" data-i="close"></button><h2 id="heading"></h2><div id="content"></div></dialog>
  <div id="loading">Vesper Reach</div>
 -<script type="module" src="main.js"></script>
-+<script type="module" src="main.js?v=coast8"></script>
++<script type="module" src="main.js?v=coast8b"></script>
  </body></html>
 --- a/dist/style.css
 +++ b/dist/style.css
