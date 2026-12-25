@@ -1,16 +1,17 @@
 --- a/dist/scene.js
 +++ b/dist/scene.js
-@@ -1,3 +1,4 @@
-+import {atmosphereGLSL,giGLSL,exposureFor,gradeRGB,fogAmount,probeFactor,enhanceLighting,cloudOpticsGLSL,cloudTransmission} from './atmosphere.js?v=ridge7'
+@@ -1,17 +1,18 @@
++import {atmosphereGLSL,giGLSL,exposureFor,gradeRGB,fogAmount,probeFactor,enhanceLighting,cloudOpticsGLSL,cloudTransmission} from './atmosphere.js?v=coast8'
  import {terraceInlay} from './terrace-inlay.js'
  import {turbineShadow} from './turbine-shadow.js'
  import {sway} from './flowers.js'
-@@ -5,13 +6,13 @@
+ import {day,lighting} from './day.js'
  import * as T from './three.module.min.js'
  import * as W from './world.js'
- import {loadAssets,turbineHub} from './assets.js'
+-import {loadAssets,turbineHub} from './assets.js'
 -import {assetMaterial} from './asset-material.js'
-+import {assetMaterial} from './asset-material.js?v=ridge7'
++import {loadAssets,turbineHub} from './assets.js?v=coast8'
++import {assetMaterial} from './asset-material.js?v=coast8'
  const {sin,cos,max,min,abs,sqrt,PI}=Math
  export const scene=new T.Scene(),rig=new T.Group(),cam=new T.PerspectiveCamera(65,1,.047,290)
  scene.add(rig);rig.add(cam)
@@ -21,7 +22,7 @@
  import {bracket,shadowGLSL} from './shadow.js'
  async function readBake(){
   const res=await fetch('./shadows.bin')
-@@ -20,11 +21,20 @@
+@@ -20,11 +21,21 @@
   if(raw.byteLength!==4096*4096)throw Error('Invalid shadow atlas')
   return new Uint8Array(raw)
  }
@@ -32,7 +33,8 @@
 + if(data.length!==45*24*97*4)throw Error('Invalid indirect light bake')
 + return data
 +}
-+const [assets,shade,giData]=await Promise.all([loadAssets(),readBake(),readGI()])
++const context=canvas.getContext('webgl2',{antialias:true,alpha:false,xrCompatible:true})
++const [assets,shade,giData]=await Promise.all([loadAssets(Boolean(context)),readBake(),readGI()])
 +const giProbes=new T.Data3DTexture(giData,45,24,97)
 +giProbes.format=T.RGBAFormat;giProbes.type=T.UnsignedByteType
 +giProbes.minFilter=giProbes.magFilter=T.LinearFilter;giProbes.unpackAlignment=1;giProbes.needsUpdate=true
@@ -44,7 +46,7 @@
  const tint=uniforms.tint.value
  const canvasData=async src=>{
   let img=new Image();img.src=src;await img.decode()
-@@ -34,6 +44,20 @@
+@@ -34,6 +45,20 @@
  }
  const [[skyTex,sky],[noiseTex,noise]]=await Promise.all([canvasData('weather.png'),canvasData('rock.png')])
  uniforms.air.value=skyTex;uniforms.rock.value=noiseTex
@@ -65,7 +67,7 @@
  // The same lit vertices are used by both renderers.
  let light=lighting(day.minutes)
  const fields=['zenith','haze','cloud','rim','beam','dir']
-@@ -50,13 +74,16 @@
+@@ -50,44 +75,71 @@
   void main(){vec4 p=modelMatrix*vec4(position,1.);wp=p.xyz;type=kind;col=pigment/255.;st=uv;lampPower=warmth;
   gl_Position=projectionMatrix*viewMatrix*p;}`,
   fragmentShader:`varying vec3 col; varying vec3 wp; varying float type; varying vec2 st;varying vec2 lampPower;
@@ -84,9 +86,28 @@
   if(type<.5){
   vec3 m=mix(texture2D(rock,st).rgb,vec3(.55,.5,.43),smoothstep(14.,38.,d));
   c*=.47+m.r*.86+m.b*.13;
-@@ -73,21 +100,39 @@
-  shine=wet*top*top*(.08+.42*pow(lobe,21.)*glowPower)*(.28+m.r);
-  c*=1.-.16*wet;
+  c=mix(c,c*vec3(.44,.51,.4),smoothstep(.63,.99,m.g)*.72);
+  float wet=smoothstep(.50,.71,m.b+m.r*.13);
+- float top=abs(normalize(cross(dFdx(wp),dFdy(wp))).y);
++ float top=abs(surfaceNormal.y);
+  if(top>.94&&abs(wp.y-4.)<.010&&abs(wp.x)<5.98&&wp.z> -1.98&&wp.z<9.98){
+   vec2 ink=texture2D(carving,(wp.xz+vec2(6.,2.))/12.).rg;
+   float wear=smoothstep(.18,.67,m.r)*(.82+.18*m.b);
+   c*=1.-ink.r*wear*.65;
+   c+=ink.g*wear*vec3(.36,.28,.16);
+  }
+- float lobe=max(0.,dot(normalize(v.xz),normalize(dir.xz)));
+- shine=wet*top*top*(.08+.42*pow(lobe,21.)*glowPower)*(.28+m.r);
+- c*=1.-.16*wet;
++ // Damp seams darken, and broad sky reflections appear at grazing angles.
++ float tide=1.-smoothstep(.08,.83,abs(wp.y)+.20*(m.r-.5));
++ wet=max(wet*top,tide*.85);
++ vec3 eye=-v/max(d,.001);
++ float grazing=1.-abs(dot(surfaceNormal,eye));
++ float sheen=grazing*grazing*grazing;
++ float keyLobe=max(0.,dot(surfaceNormal,normalize(eye+dir+vec3(0.,.0001,0.))));
++ shine=wet*(.095*sheen+.32*pow(keyLobe,36.)*glowPower*ridgeClear);
++ c*=1.-.24*wet;
   if(abs(wp.x)<10.5&&wp.z>-12.){
 - float shade=bakedShade(wp,.058)*4.;
 - c*=mix(vec3(1.),vec3(.44,.54,.68),shade*.25*shadowStrength);shine*=1.-shade*.21;}
@@ -100,7 +121,7 @@
 + if(cinematic>.5&&type<2.5){
 +  float facing=max(0.,dot(surfaceNormal,dir));
 +  if(type>1.5)facing=abs(dot(surfaceNormal,dir))*.55;
-+  float sunKey=facing*(1.-occluded)*glowPower*mix(.84,.30,night);
++  float sunKey=facing*(1.-occluded)*mix(.36,1.,ridgeClear)*glowPower*mix(.84,.30,night);
 +  vec3 fill=mix(vec3(.75,.84,.97),vec3(.78,.89,1.04),night)*indirect;
 +  vec3 directFill=fill*tint*.96+beam*sunKey*mix(.90,.42,night);
 +  vec3 classicFill=tint*indirect*mix(vec3(1.),vec3(.44,.54,.68),occluded);
@@ -132,11 +153,13 @@
  // A soft angular profile shared by both eyes and the cached software sky.
  const fan=new Uint8Array(1024)
  for(let i=0;i<fan.length;i++){
-@@ -104,33 +149,66 @@
+@@ -103,52 +155,98 @@
+ shafts.needsUpdate=true
  uniforms.shafts={value:shafts}
  const skyMaterial=new T.ShaderMaterial({side:T.BackSide,depthWrite:false,uniforms,
-  vertexShader:`varying vec3 v; void main(){v=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);}`,
+- vertexShader:`varying vec3 v; void main(){v=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);}`,
 - fragmentShader:`varying vec3 v;uniform sampler2D air,shafts;uniform vec3 zenith,haze,cloud,rim,beam,dir;uniform float time,warm,glowPower,night,moon;
++ vertexShader:`varying vec3 v; void main(){v=position;gl_Position=projectionMatrix*viewMatrix*vec4(position+cameraPosition,1.);gl_Position.z=gl_Position.w;}`,
 + fragmentShader:`varying vec3 v;uniform sampler2D air,shafts;uniform vec3 zenith,cloud,rim;uniform float time,moon;
 + ${atmosphereGLSL}
 + ${cloudOpticsGLSL}
@@ -211,28 +234,57 @@
 - gl_FragColor=vec4(color,1.);}`})
 + gl_FragColor=vec4(filmic(color),1.);}`})
  const waterMaterial=new T.ShaderMaterial({uniforms,transparent:true,side:T.FrontSide,depthWrite:false,
-  vertexShader:`varying vec3 wp;varying float slope;uniform float time;
+- vertexShader:`varying vec3 wp;varying float slope;uniform float time;
++ vertexShader:`varying vec3 wp;varying vec2 waveGradient;uniform float time;
   void main(){
-@@ -140,7 +218,8 @@
+  vec4 p=modelMatrix*vec4(position,1.);
+  vec2 phase=vec2(dot(p.xz,vec2(.32,.88)),dot(p.xz,vec2(-.73,1.36)))-time*vec2(1.24,1.65);
+  float fade=1.-smoothstep(26.,67.,length(p.xz-vec2(0.,11.)));
   p.y+=fade*dot(sin(phase),vec2(.115,.052));
-  slope=fade*dot(cos(phase),vec2(.102,.071));
+- slope=fade*dot(cos(phase),vec2(.102,.071));
++ vec2 crest=fade*cos(phase)*vec2(.115,.052);
++ waveGradient=crest.x*vec2(.32,.88)+crest.y*vec2(-.73,1.36);
   wp=p.xyz;gl_Position=projectionMatrix*viewMatrix*p;}`,
 - fragmentShader:`varying vec3 wp;varying float slope;uniform sampler2D rock;uniform vec3 haze,dir,beam,tint;uniform float time,glowPower;
-+ fragmentShader:`varying vec3 wp;varying float slope;uniform sampler2D rock;uniform vec3 tint;uniform float time;
++ fragmentShader:`varying vec3 wp;varying vec2 waveGradient;uniform sampler2D rock;uniform vec3 tint,zenith;uniform float time,ridgeClear;
 + ${atmosphereGLSL}
   void main(){
   vec3 v=normalize(wp-cameraPosition);vec2 uv=wp.xz*vec2(.036,.14);
-  float w=texture2D(rock,uv+time*vec2(.009,.012)).r+texture2D(rock,uv*1.7-time*vec2(.016,.009)).r-1.1;
-@@ -158,9 +237,16 @@
+- float w=texture2D(rock,uv+time*vec2(.009,.012)).r+texture2D(rock,uv*1.7-time*vec2(.016,.009)).r-1.1;
+- w+=slope*1.32;float depth=clamp(-v.y*2.1+slope,0.,1.);
+- float p=1./(1.+44.*(1.-dot(normalize(dir.xz),normalize(v.xz))));
+- float shine=(p*p)*(p*p)*p*(.39+max(w,0.)*4.9)*glowPower;
+- vec3 col=mix(haze*.92,vec3(.12,.265,.31)*tint,depth)+w*.22*tint;
+- col+=beam*(shine+.19*p*glowPower);
++ float rippleA=texture2D(rock,uv+time*vec2(.009,.012)).r;
++ float rippleB=texture2D(rock,uv*1.7-time*vec2(.016,.009)).r;
++ float waterDistance=length(wp-cameraPosition);
++ float detail=1.-smoothstep(18.,90.,waterDistance);
++ vec2 ripples=vec2(rippleA-rippleB,rippleA+rippleB-1.1)*(.17*detail);
++ vec2 gradient=waveGradient+ripples;
++ vec3 normal=normalize(vec3(-gradient.x,1.,-gradient.y));
++ float w=(rippleA+rippleB-1.1)*detail+waveGradient.y;
++ float incidence=clamp(dot(normal,-v),0.,1.);
++ float fresnel=.025+.975*pow(1.-incidence,5.);
++ vec3 reflectedView=reflect(v,normal);
++ vec3 skyReflection=mix(haze,zenith,smoothstep(0.,.78,reflectedView.y));
++ vec3 body=mix(vec3(.065,.18,.205),vec3(.12,.28,.28),smoothstep(-.15,.18,w))*tint;
++ vec3 col=mix(body,skyReflection,.13+.75*fresnel);
++ float alignment=max(dot(reflectedView,dir),0.);
++ float sparkle=pow(alignment,mix(55.,145.,detail))*(.19+.70*fresnel);
++ col+=beam*sparkle*glowPower*mix(.08,1.,ridgeClear);
+  // Incoming swell folds around the projecting platform and leaves a mottled wash.
+  vec2 shore=max(abs(wp.xz-vec2(0.,-10.))-vec2(4.5,2.),0.);
+  float distanceToShore=length(shore);
+@@ -158,9 +256,15 @@
   float wash=shallows*(crest*.74+.18*(1.-smoothstep(.1,1.3,distanceToShore)));
   float foam=wash*smoothstep(-.44,.24,w+.15);
   col=mix(col,mix(haze,beam,.24),foam);
 - float veil=.12*smoothstep(18.,85.,length(wp-cameraPosition));
 - col=mix(col,haze,veil);
 - gl_FragColor=vec4(col,clamp(.57+w*.25+depth*.29+foam*.48,.32,.97));}`})
-+ float waterDistance=length(wp-cameraPosition);
 + float veil=.12*smoothstep(18.,85.,waterDistance);
-+ float alpha=clamp(.57+w*.25+depth*.29+foam*.48,.32,.97);
++ float alpha=clamp(.89-.43*fresnel+.06*w+foam*.40,.38,.98);
 + if(cinematic>.5){
 +  // Fade reflections and the waterline toward the same aerial color as the ruins.
 +  float farVeil=smoothstep(28.,155.,waterDistance)*.62;
@@ -243,7 +295,7 @@
  
  const objects=[]
  function model(g,x=0,y=0,z=0){
-@@ -172,9 +258,7 @@
+@@ -172,9 +276,7 @@
    let n=B.sub(A).cross(C.sub(A)).normalize(),t=k[i/3]
    let top=abs(n.y)>.56,side=abs(n.x)>.64
    let direct=max(0,n.y*.54-n.z*.78-n.x*.31)
@@ -254,7 +306,20 @@
    for(let j=i;j<i+9;j+=3){
     let x=v[j],y=v[j+1],z=v[j+2]
     let s=f
-@@ -331,21 +415,22 @@
+@@ -297,11 +399,10 @@
+  scene.add(new T.Points(geometry,material))
+ }
+ export function start(update){
+- const context=canvas.getContext('webgl2',{antialias:true,alpha:false,xrCompatible:true})
+  if(context){
+   gl=new T.WebGLRenderer({canvas,context,antialias:true});gl.xr.enabled=true;gl.xr.setFramebufferScaleFactor(.9)
+   meadowAir()
+-  const skyMesh=new T.Mesh(new T.SphereGeometry(238,36,18),skyMaterial);skyMesh.frustumCulled=false;skyMesh.renderOrder=-4;scene.add(skyMesh)
++  const skyMesh=new T.Mesh(new T.SphereGeometry(238,36,18),skyMaterial);skyMesh.frustumCulled=false;skyMesh.renderOrder=1000;scene.add(skyMesh)
+   for(let o of [objects[1],objects[2],...W.rotors.flatMap(a=>[a.base,a.mesh])]){
+    let m=o.clone()
+    if(o.userData.asset==='turbine'){
+@@ -331,21 +432,22 @@
    let water=new T.Mesh(grid,waterMaterial);water.position.z=11;water.rotation.x=-PI/2;water.renderOrder=-1;scene.add(water)
   }else soft=new Software()
   window.addEventListener('resize',resize);resize()
@@ -281,7 +346,7 @@
    }
    update(dt,frame)
    for(const bed of W.beds)sway(bed,clock,state.breeze)
-@@ -360,6 +445,7 @@
+@@ -360,6 +462,7 @@
    markers.forEach((m,i)=>{m.position.y=W.stations[i].y+.23+sin(clock*1.7)*.068;m.rotation.y=clock})
    lights.forEach((o,i)=>{o.visible=i>2?state.house:state.lights;o.material.opacity=light.lamps;o.scale.setScalar(1.1+light.lamps*.86)})
    uniforms.lit.value.set(+state.lights,+state.house);uniforms.lamp.value=state.torch?1.48:0;uniforms.time.value=clock
@@ -289,7 +354,7 @@
    if(gl){for(const [o,m] of reflected){o.updateMatrixWorld();m.matrix.copy(o.matrixWorld).premultiply(mirror);m.matrixWorldNeedsUpdate=true}gl.render(scene,cam)}else soft.render()
   }
   const frameLoop=t=>frame(t,null)
-@@ -441,6 +527,19 @@
+@@ -441,6 +544,19 @@
   for(let k in p)p[k]=a[k]+t*(b[k]-a[k])
   return p
  }
@@ -309,7 +374,7 @@
  function draw(o,view){
   if(o.geometry.boundingSphere){sphere.copy(o.geometry.boundingSphere).applyMatrix4(o.matrixWorld);if(!frustum.intersectsSphere(sphere))return}
   let e=new T.Matrix4().multiplyMatrices(view,o.matrixWorld).elements
-@@ -469,8 +568,10 @@
+@@ -469,8 +585,10 @@
      let Y=v[l+1],wy=matrix[1]*v[l]+matrix[5]*Y+matrix[9]*v[l+2]+matrix[13]
      let nx=(matrix[0]*nrm[l]+matrix[4]*nrm[l+1]+matrix[8]*nrm[l+2])/scale,ny=(matrix[1]*nrm[l]+matrix[5]*nrm[l+1]+matrix[9]*nrm[l+2])/scale,nz=(matrix[2]*nrm[l]+matrix[6]*nrm[l+1]+matrix[10]*nrm[l+2])/scale
      let f=.67+.39*max(0,nx*sx+ny*sy+nz*sz)*light.glow+.14*max(0,ny)
@@ -322,7 +387,7 @@
      if(o.userData.shadowIndex!==undefined){
       const x=matrix[0]*v[l]+matrix[4]*Y+matrix[8]*v[l+2]+matrix[12]
       const z=matrix[2]*v[l]+matrix[6]*Y+matrix[10]*v[l+2]+matrix[14]
-@@ -485,14 +586,25 @@
+@@ -485,14 +603,25 @@
      continue
     }
     let low=max(0,1-abs(v[l+1])*.1)
@@ -353,7 +418,7 @@
     p.h=plane;p.f=0;p.ay=0
     p.u=uv[l*2/3]*512;p.v=uv[l*2/3+1]*512
     if(p.z>=.055)count++
-@@ -531,8 +643,10 @@
+@@ -531,8 +660,10 @@
    rig.updateMatrixWorld();cam.updateMatrixWorld()
    const e=cam.matrixWorld.elements,view=cam.matrixWorldInverse
    frustum.setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(cam.projectionMatrix,view))
@@ -365,7 +430,7 @@
    if(key!==this.last){
     spec=new Float32Array(width)
     sr=255*(.45*hr+.55*br);sg=255*(.45*hg+.55*bg);sb=255*(.45*hb+.55*bb)
-@@ -551,23 +665,42 @@
+@@ -551,23 +682,42 @@
      let dy=(cy-y)/fx
      for(let x=0;x<width;x++){
       let dx=(x-cx)/fx,q=1/sqrt(1+dx*dx+dy*dy),vx=e[0]*dx+e[4]*dy-e[8],vy=e[1]*dx+e[5]*dy-e[9],vz=e[2]*dx+e[6]*dy-e[10]
@@ -418,7 +483,16 @@
       this.bg[i+3]=255
      }
     }
-@@ -611,6 +744,10 @@
+@@ -595,7 +745,7 @@
+     let a=noise[(((Z+t)&511)*512+((X+t)&511))*4],b=noise[(((Z*1.76-t)&511)*512+((X*2.2-t*.65)&511))*4]
+     let w=(a+b-294)*.004,s=(vx*sunX+vz*sunZ)/sqrt(vx*vx+vz*vz),p=1/(1+44*(1-s))
+     w+=fade*(.135*swell[(x*ax+az)&1023]+.094*swell[(x*bx+bz)&1023])
+-    let shine=(p*p*p*p*p*(.39+max(0,w)*4.9)+.19*p)*glow,reflection=min(1,max(.02,.47-depth*.32-w*.42))
++    let shine=(p*p*p*p*p*(.39+max(0,w)*4.9)+.19*p)*glow*(.08+.92*uniforms.ridgeClear.value),reflection=min(1,max(.02,.47-depth*.32-w*.42))
+     let ry=(horizon*2-y+w*spread)|0,rx=x+Math.floor(w*17),i=j*4
+     let q=(rx+ry*width)*4
+     if(ry<0||ry>=y||rx<0||rx>=width)reflection=0,q=0
+@@ -611,6 +761,10 @@
      px[i]=255*(hr*.92*(1-depth)+tx*(.12*depth+w*.22)+br*shine)*L+px[q]*reflection
      px[i+1]=255*(hg*.92*(1-depth)+ty*(.265*depth+w*.22)+bg*shine)*L+px[q+1]*reflection
      px[i+2]=255*(hb*.92*(1-depth)+tz*(.31*depth+w*.22)+bb*shine)*L+px[q+2]*reflection
@@ -429,7 +503,7 @@
      if(foam>0){
       px[i]+=foam*(255*(hr*.76+br*.24)-px[i])
       px[i+1]+=foam*(255*(hg*.76+bg*.24)-px[i+1])
-@@ -618,6 +755,11 @@
+@@ -618,6 +772,11 @@
      }
     }
    }
@@ -441,10 +515,64 @@
    let ctx=this.ctx;ctx.putImageData(this.img,0,0)
    function halo(o,gem=false){
     if(!o.visible)return
+--- a/dist/assets.js
++++ b/dist/assets.js
+@@ -8,7 +8,7 @@
+  texture.wrapS=texture.wrapT=T.RepeatWrapping;texture.minFilter=T.LinearMipmapLinearFilter;texture.magFilter=T.LinearFilter;texture.generateMipmaps=true
+  return {image,texture}
+ }
+-export function readGLB(data){
++export function readGLB(data,indexed=false){
+  const view=new DataView(data)
+  if(view.getUint32(0,true)!==0x46546c67||view.getUint32(4,true)!==2)throw Error('Invalid GLB')
+  const n=view.getUint32(12,true)
+@@ -26,7 +26,13 @@
+  const parts=doc.nodes.filter(n=>n.mesh!==undefined).map(node=>{
+   const p=doc.meshes[node.mesh].primitives[0]
+   const pos=accessor(p.attributes.POSITION),normal=accessor(p.attributes.NORMAL),uv=accessor(p.attributes.TEXCOORD_0),idx=accessor(p.indices)
+-  const tr=node.translation||[0,0,0],P=new Float32Array(idx.length*3),N=new Float32Array(P.length),U=new Float32Array(idx.length*2)
++  const tr=node.translation||[0,0,0]
++  if(indexed){
++   const P=new Float32Array(pos)
++   for(let i=0;i<P.length;i++)P[i]+=tr[i%3]
++   return {part:node.mesh,P,N:normal,U:uv,indices:idx}
++  }
++  const P=new Float32Array(idx.length*3),N=new Float32Array(P.length),U=new Float32Array(idx.length*2)
+   idx.forEach((k,i)=>{for(let j=0;j<3;j++){P[i*3+j]=pos[k*3+j]+tr[j];N[i*3+j]=normal[k*3+j]}U[i*2]=uv[k*2];U[i*2+1]=uv[k*2+1]})
+   return {part:node.mesh,P,N,U}
+  })
+@@ -35,15 +41,25 @@
+ export function geometry(parts,origin=[0,0,0]){
+  let g=new T.BufferGeometry(),count=parts.reduce((n,p)=>n+p.P.length/3,0),P=new Float32Array(count*3),N=new Float32Array(count*3),U=new Float32Array(count*2),offset=0
+  for(const part of parts){P.set(part.P,offset*3);N.set(part.N,offset*3);U.set(part.U,offset*2);offset+=part.P.length/3}
++ if(parts[0]?.indices){
++  const length=parts.reduce((n,p)=>n+p.indices.length,0)
++  const index=count<=65535?new Uint16Array(length):new Uint32Array(length)
++  let cursor=0,baseVertex=0
++  for(const part of parts){
++   for(const vertex of part.indices)index[cursor++]=baseVertex+vertex
++   baseVertex+=part.P.length/3
++  }
++  g.setIndex(new T.BufferAttribute(index,1))
++ }
+  for(let i=0;i<P.length;i++)P[i]-=origin[i%3]
+  g.setAttribute('position',new T.BufferAttribute(P,3));g.setAttribute('normal',new T.BufferAttribute(N,3));g.setAttribute('uv',new T.BufferAttribute(U,2));g.computeBoundingSphere()
+  return g
+ }
+ export const turbineHub=[-.06728,.66998,.095]
+-export async function loadAssets(){
++export async function loadAssets(indexed=false){
+  const assets=await Promise.all(assetNames.map(async name=>{
+   const r=await fetch('./assets/'+name+'.glb');if(!r.ok)throw Error('Could not load '+name)
+-  const {doc,raw,parts}=readGLB(await r.arrayBuffer()),m=doc.materials[0],pbr=m.pbrMetallicRoughness
++  const {doc,raw,parts}=readGLB(await r.arrayBuffer(),indexed&&name!=='turbine'),m=doc.materials[0],pbr=m.pbrMetallicRoughness
+   const tex=i=>decodeImage(raw,doc,doc.images[doc.textures[i].source])
+   const [base,normal,rough]=await Promise.all([tex(pbr.baseColorTexture.index),tex(m.normalTexture.index),tex(pbr.metallicRoughnessTexture.index)])
+   const c=document.createElement('canvas');c.width=c.height=512;const ctx=c.getContext('2d');ctx.drawImage(base.image,0,0,512,512)
 --- a/dist/asset-material.js
 +++ b/dist/asset-material.js
 @@ -1,3 +1,4 @@
-+import {atmosphereGLSL,giGLSL} from './atmosphere.js?v=ridge7'
++import {atmosphereGLSL,giGLSL} from './atmosphere.js?v=coast8'
  import {shadowGLSL} from './shadow.js'
  import * as T from './three.module.min.js'
  export function assetMaterial(asset,uniforms,group=0){
@@ -455,13 +583,13 @@
 - uniform sampler2D albedo,detailNormal,materialMap,depthMap;uniform vec3 tint,haze,dir,beam;uniform vec2 lit;
 - uniform float night,lamp,lamps,warm,shadowStrength,glowPower,lampGroup;
 + uniform sampler2D albedo,detailNormal,materialMap,depthMap;uniform vec3 tint;uniform vec2 lit;
-+ uniform float lamp,lamps,shadowStrength,lampGroup;
++ uniform float lamp,lamps,shadowStrength,lampGroup,ridgeClear;
 + ${atmosphereGLSL}
 + ${giGLSL}
   #ifdef TURBINE
   uniform sampler2D turbineDepth;uniform mat4 turbineProjection;uniform float mirrorSign,shadowPixel;
   uniform vec3 zenith;
-@@ -27,6 +30,7 @@
+@@ -27,15 +30,18 @@
   #endif
   vec3 tex=texture2D(albedo,st).rgb,mat=texture2D(materialMap,st).rgb;
   vec3 n=normalize(nrm)*(gl_FrontFacing?1.:-1.);
@@ -469,15 +597,27 @@
   vec3 dp1=dFdx(wp),dp2=dFdy(wp);vec2 du1=dFdx(st),du2=dFdy(st);
   vec3 t=cross(dp2,n)*du1.x+cross(n,dp1)*du2.x,b=cross(dp2,n)*du1.y+cross(n,dp1)*du2.y;
   float scale=1./sqrt(max(max(dot(t,t),dot(b,b)),1.e-12));
-@@ -35,6 +39,7 @@
+  vec3 tn=texture2D(detailNormal,st).rgb*2.-1.;
+  n=normalize(t*scale*tn.x+b*scale*tn.y+n*tn.z);
   vec3 v=cameraPosition-wp;float d=length(v);
-  float direct=max(0.,dot(n,dir)),diffuse=.67+.39*direct*glowPower+.14*max(n.y,0.);
+- float direct=max(0.,dot(n,dir)),diffuse=.67+.39*direct*glowPower+.14*max(n.y,0.);
++ float cloudKey=mix(.36,1.,ridgeClear);
++ float direct=max(0.,dot(n,dir)),diffuse=.67+.39*direct*glowPower*cloudKey+.14*max(n.y,0.);
   vec3 c=tex*tint*diffuse;
+- float shine=pow(max(dot(n,normalize(dir+normalize(v))),0.),mix(90.,5.,mat.g))*(.045+.31*mat.b)*glowPower;
 + float occluded=0.;
-  float shine=pow(max(dot(n,normalize(dir+normalize(v))),0.),mix(90.,5.,mat.g))*(.045+.31*mat.b)*glowPower;
++ float shine=pow(max(dot(n,normalize(dir+normalize(v))),0.),mix(96.,7.,mat.g))*(.045+.31*mat.b)*(1.-.65*mat.g)*glowPower*cloudKey;
   c+=beam*shine;
   #ifdef TURBINE
-@@ -49,14 +54,26 @@
+  vec3 realP=wp*vec3(1.,mirrorSign,1.),realN=n*vec3(1.,mirrorSign,1.);
+@@ -43,20 +49,37 @@
+  float facing=max(0.,dot(realN,dir)),openSky=.5+.5*realN.y;
+  float exposed=visibility(realP,facing);
+  vec3 fill=mix(haze*.36,mix(zenith,haze,.35)*.74,openSky);
+- vec3 key=beam*glowPower*mix(.54,1.18,1.-night);
++ vec3 key=beam*glowPower*cloudKey*mix(.54,1.18,1.-night);
+  c=tex*(fill+key*facing*exposed);
+  c+=key*exposed*step(.001,facing)*pow(max(0.,dot(realN,normalize(dir+realV))),mix(76.,9.,mat.g))*(.055+.32*mat.b);
   #endif
   if(abs(wp.x)<10.5&&wp.z>-12.&&wp.y>0.){
   float s=bakedShade(wp,.095);
@@ -489,7 +629,7 @@
 + #ifndef TURBINE
 + if(cinematic>.5){
 +  vec3 skyFill=vec3(.74,.83,.97)*tint*indirect;
-+  float key=direct*glowPower*(1.-occluded)*mix(.93,.25,night);
++  float key=direct*glowPower*cloudKey*(1.-occluded)*mix(.93,.25,night);
 +  vec3 older=c*indirect*mix(vec3(1.),vec3(.60,.68,.79),occluded);
 +  vec3 improved=tex*(skyFill+beam*key)+beam*shine*(1.-occluded);
 +  c=mix(older,improved,.52);
@@ -497,6 +637,11 @@
 + #endif
 + c*=indirect;
   c+=tex*lamp*vec3(1.,.76,.47)/(1.+.18*d*d);
++ // Low coastal stone and metal catch a broken damp band at the waterline.
++ float tide=1.-smoothstep(.08,.79,abs(wp.y)+.22*(mat.g-.5));
++ float edge=1.-abs(dot(n,normalize(v)));
++ c*=1.-.24*tide;
++ c+=haze*tide*(.025+.10*edge*edge*edge);
   float glass=step(.30,yy)*step(yy,.74)*smoothstep(.04,.25,tex.r-tex.b)*smoothstep(.22,.65,tex.r);
   if(lampGroup>.5)c+=glass*vec3(1.,.56,.19)*lamps*(lampGroup<1.5?lit.x:lit.y)*.95;
   float low=1.-smoothstep(0.,10.,abs(wp.y));
@@ -515,10 +660,10 @@
  import {player,audioPanel} from './player.js'
  import * as T from './three.module.min.js'
 -import {rig,cam,canvas,scene,start,resize,state} from './scene.js'
-+import {rig,cam,canvas,scene,start,resize,state} from './scene.js?v=ridge7'
++import {rig,cam,canvas,scene,start,resize,state} from './scene.js?v=coast8'
  import {destinations,stations,floorAt} from './world.js'
 -import {setupXR} from './vr.js'
-+import {setupXR} from './vr.js?v=ridge7'
++import {setupXR} from './vr.js?v=coast8'
  const $=id=>document.getElementById(id),{PI,abs,sin,cos,max,min,hypot}=Math
  const icons={
   sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5M18.5 18.5 20 20M4 20l1.5-1.5M18.5 5.5 20 4',
@@ -565,7 +710,7 @@
 @@ -1,5 +1,5 @@
  import * as T from './three.module.min.js'
 -import {rig,scene,state} from './scene.js'
-+import {rig,scene,state} from './scene.js?v=ridge7'
++import {rig,scene,state} from './scene.js?v=coast8'
  import {destinations} from './world.js'
  const V=T.Vector3,Q=T.Quaternion,{PI,abs,max,min}=Math
  const up=new V(0,1,0),forward=new V(0,0,-1)
@@ -585,7 +730,7 @@
  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
  <meta name="theme-color" content="#11232e"><title>Vesper Reach · Coastal ruins</title>
 -<link rel="stylesheet" href="style.css">
-+<link rel="stylesheet" href="style.css?v=ridge7">
++<link rel="stylesheet" href="style.css?v=coast8">
  </head>
  <body>
  <canvas id="view" aria-label="First-person view of Vesper Reach. Use WASD to walk and drag to look around."></canvas>
@@ -602,7 +747,7 @@
  <dialog id="panel"><button id="close" aria-label="Close" data-i="close"></button><h2 id="heading"></h2><div id="content"></div></dialog>
  <div id="loading">Vesper Reach</div>
 -<script type="module" src="main.js"></script>
-+<script type="module" src="main.js?v=ridge7"></script>
++<script type="module" src="main.js?v=coast8"></script>
  </body></html>
 --- a/dist/style.css
 +++ b/dist/style.css
